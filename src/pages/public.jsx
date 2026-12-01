@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Api } from '../lib/api.js';
 import { useStore } from '../store.jsx';
 import { Fld, In, Sel } from '../ui.jsx';
 import { Reveal, CountUp, confetti } from '../fx.jsx';
@@ -46,16 +47,26 @@ export function Landing(){
 }
 
 export function Login() {
-  const { db, setUser } = useStore();
+  const { db,setUser } = useStore();
   const [err, setErr] = useState('');
-  const submit = (e) => {
+  const [submitting, setSubmitting] = useState(false);
+
+  const submit = async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    const u = db.users.find((x) => x.username === fd.get('u').trim() && x.password === fd.get('p'));
-    if (!u) return setErr('Sai tên đăng nhập hoặc mật khẩu.');
-    setUser(u);
-    location.hash = '#/app/dashboard';
+    setErr('');
+    setSubmitting(true);
+    try {
+      const fd = new FormData(e.target);
+      const u = await Api.login(fd.get('u').trim(), fd.get('p'));
+      setUser(u);
+      location.hash = '#/app/dashboard';
+    } catch (error) {
+      setErr(error.message || 'Sai tên đăng nhập hoặc mật khẩu.');
+    } finally {
+      setSubmitting(false);
+    }
   };
+
   const fill = (u) => {
     document.querySelector('[name=u]').value = u;
     document.querySelector('[name=p]').value = '123456';
