@@ -38,11 +38,12 @@ const Seed = {
     const levels = ['A1', 'A2', 'B1', 'B2'];
     const students = first.map((f, i) => ({ id: 'hv' + (i + 1), code: 'HV' + String(i + 1).padStart(4, '0'), name: `${last[i % 10]} ${mid[i % 8]} ${f}`, dob: `${1995 + (i % 10)}-0${(i % 9) + 1}-1${i % 9}`, phone: '0912' + String(300100 + i * 37), email: `hocvien${i + 1}@mail.com`, level: levels[i % 4], balance: 0, status: 'Hoạt động' }));
     const users = [
-      { id: 'u1', username: 'quanly', password: '123456', name: 'Đỗ Hoài Nam', role: 'manager', title: 'Quản lý đào tạo' },
+      { id: 'u1', username: 'quanlydaotao', password: '123456', name: 'Đỗ Hoài Nam', role: 'manager', title: 'Quản lý đào tạo' },
       { id: 'u2', username: 'ghidanh', password: '123456', name: 'Lê Thảo Vy', role: 'enroll', title: 'Nhân viên ghi danh' },
       { id: 'u3', username: 'ketoan', password: '123456', name: 'Phan Kim Ngân', role: 'accountant', title: 'Kế toán' },
       { id: 'u4', username: 'gv1', password: '123456', name: teachers[0].name, role: 'teacher', title: 'Giáo viên', teacherId: 'gv1' },
       { id: 'u5', username: 'gv2', password: '123456', name: teachers[1].name, role: 'teacher', title: 'Giáo viên', teacherId: 'gv2' },
+      { id: 'u6', username: 'chutrungtam', password: '123456', name: 'Nguyễn Minh Tuấn', role: 'owner', title: 'Chủ trung tâm' },
     ];
     return { meta: { receiptSeq: 0, version: 1 }, users, branches, rooms, courses, terms: Seed.terms(), teachers, students,
       classes: [], sessions: [], enrollments: [], payments: [], attendance: [], requests: [], reservations: [], leads: [], ledger: [], audit: [] };
@@ -72,7 +73,12 @@ const Seed = {
       R.confirmed(db, c1.id).forEach((e, i) => db.attendance.push({ id: U.id('at'), sessionId: s.id, enrollmentId: e.id, studentId: e.studentId, status: (i + k) % 6 === 0 ? 'Vắng' : 'Có mặt' }));
     });
 
-    const back = (c) => db.enrollments.filter((e) => e.classId === c.id).forEach((e) => { e.createdAt = U.addDays(R.by(db, 'classes', c.id).startDate, -7); }); // ghi danh trước ngày khai giảng
+    const back = (c) => db.enrollments.filter((e) => e.classId === c.id).forEach((e) => {
+      e.createdAt = U.addDays(c.startDate, -7);
+      if (e.confirmedAt) e.confirmedAt = e.createdAt;
+      delete e.confirmedTime;
+      delete e.joinedAfterHeld;
+    }); // dữ liệu mẫu đã xác nhận trước các buổi học trong quá khứ
     back(c1);
 
     // 2) A2 – Hà Đông: chưa đủ sĩ số tối thiểu (để minh họa luật mở lớp)

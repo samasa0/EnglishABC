@@ -1,0 +1,185 @@
+<mxfile host="app.diagrams.net" modified="2026-12-17T00:51:00.000Z" agent="Antigravity" version="24.7.17" type="device">
+  <diagram id="abc-english-arch" name="Kiến trúc hệ thống ABC English">
+    <mxGraphModel dx="1700" dy="1100" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1660" pageHeight="1080" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Title Banner -->
+        <mxCell id="title" value="&lt;b style=&quot;font-size:18px;&quot;&gt;KIẾN TRÚC HỆ THỐNG – TRUNG TÂM ANH NGỮ ABC (DT06)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#4E5F80;&quot;&gt;Client-Side Layered Architecture (Local-First) &amp;amp; Dual-Build Pipeline (Vite 8 · React 19 · Tailwind CSS 4)&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#EEF4FF;strokeColor=#3E63C9;strokeWidth=2;fontColor=#132347;fontFamily=Helvetica;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="1560" height="58" as="geometry" />
+        </mxCell>
+
+        <!-- Row 1: Users / External Triggers -->
+        <mxCell id="actor-staff" value="&lt;b style=&quot;font-size:13px;&quot;&gt;Nhân viên nội bộ&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;QL hệ thống · QL cơ sở · Ghi danh · Kế toán · Giáo viên · Chủ trung tâm&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#132347;strokeColor=#132347;fontColor=#FFFFFF;fontFamily=Helvetica;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="40" y="102" width="540" height="66" as="geometry" />
+        </mxCell>
+
+        <mxCell id="actor-test" value="&lt;b style=&quot;font-size:13px;&quot;&gt;Kiểm thử tự động (Node.js)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;npm test · run-tests.js · 127 ca kiểm thử độc lập DOM&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#238380;strokeColor=#1B6563;fontColor=#FFFFFF;fontFamily=Helvetica;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="610" y="102" width="350" height="66" as="geometry" />
+        </mxCell>
+
+        <mxCell id="actor-guest" value="&lt;b style=&quot;font-size:13px;&quot;&gt;Khách hàng / Phụ huynh&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;&quot;&gt;Tra cứu khóa học, lịch khai giảng &amp;amp; gửi đăng ký tư vấn&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#3E63C9;strokeColor=#2B4CB0;fontColor=#FFFFFF;fontFamily=Helvetica;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1120" y="102" width="480" height="66" as="geometry" />
+        </mxCell>
+
+        <!-- Main Left Container: Internal App -->
+        <mxCell id="grp-internal" value="&lt;b&gt;PHẦN MỀM QUẢN LÝ NỘI BỘ (npm run build → dist · http://localhost:5173)&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;rounded=0;startSize=32;fillColor=#F4F7FE;strokeColor=#3E63C9;strokeWidth=2;fontColor=#132347;fontFamily=Helvetica;fontSize=12;swimlaneFillColor=#F4F7FE;" vertex="1" parent="1">
+          <mxGeometry x="40" y="230" width="920" height="780" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 1: Presentation -->
+        <mxCell id="layer1" value="&lt;b&gt;1. Tầng Trình diễn (Presentation / UI Layer)&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;rounded=0;startSize=28;fillColor=#DCE8FF;strokeColor=#7A9EF2;fontColor=#132347;fontFamily=Helvetica;fontSize=12;swimlaneFillColor=#FFFFFF;" vertex="1" parent="grp-internal">
+          <mxGeometry x="20" y="48" width="880" height="128" as="geometry" />
+        </mxCell>
+        <mxCell id="l1-app" value="&lt;b&gt;App.jsx&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;Hash Router (#/app/...)&lt;br&gt;Shell menu theo vai trò · ErrorBoundary&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F8FAFF;strokeColor=#96B6F6;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer1">
+          <mxGeometry x="20" y="42" width="255" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="l1-pages" value="&lt;b&gt;Các trang nghiệp vụ (src/pages/*)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;pages.jsx · admission.jsx · master.jsx&lt;br&gt;ops.jsx · public.jsx (17 trang)&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F8FAFF;strokeColor=#96B6F6;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer1">
+          <mxGeometry x="295" y="42" width="290" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="l1-ui" value="&lt;b&gt;Thành phần UI &amp;amp; Biểu mẫu&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;ui.jsx · forms.jsx · charts.jsx&lt;br&gt;icons.jsx · fx.jsx · index.css&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F8FAFF;strokeColor=#96B6F6;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer1">
+          <mxGeometry x="605" y="42" width="255" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 2: State & Coordination -->
+        <mxCell id="layer2" value="&lt;b&gt;2. Tầng Trạng thái, Phân phạm vi &amp;amp; Giao dịch (State &amp;amp; Coordination Layer)&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;rounded=0;startSize=28;fillColor=#DCE8FF;strokeColor=#7A9EF2;fontColor=#132347;fontFamily=Helvetica;fontSize=12;swimlaneFillColor=#FFFFFF;" vertex="1" parent="grp-internal">
+          <mxGeometry x="20" y="206" width="880" height="128" as="geometry" />
+        </mxCell>
+        <mxCell id="l2-store" value="&lt;b&gt;store.jsx (StoreProvider)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;Context db/user/modal/toasts&lt;br&gt;commit() · Đồng bộ đa tab (meta.rev)&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F8FAFF;strokeColor=#96B6F6;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer2">
+          <mxGeometry x="20" y="42" width="265" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="l2-branch" value="&lt;b&gt;branch-db.js&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;branchView() &amp;amp; mergeBranchView()&lt;br&gt;Cô lập dữ liệu cho Quản lý cơ sở&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F8FAFF;strokeColor=#96B6F6;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer2">
+          <mxGeometry x="305" y="42" width="275" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="l2-audit" value="&lt;b&gt;audit.js &amp;amp; lockout.js&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;Nhật ký diffDb tự động (che mật khẩu)&lt;br&gt;Khóa đăng nhập sai 5 lần / 5 phút&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F8FAFF;strokeColor=#96B6F6;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer2">
+          <mxGeometry x="600" y="42" width="260" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 3: Domain / Service -->
+        <mxCell id="layer3" value="&lt;b&gt;3. Tầng Nghiệp vụ cốt lõi (Domain / Service Layer – Thuần JavaScript, độc lập DOM)&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;rounded=0;startSize=28;fillColor=#C8DBFF;strokeColor=#3E63C9;fontColor=#132347;fontFamily=Helvetica;fontSize=12;swimlaneFillColor=#EEF4FF;" vertex="1" parent="grp-internal">
+          <mxGeometry x="20" y="364" width="880" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="l3-rules" value="&lt;b&gt;rules.js (Lớp nghiệp vụ R.*)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#364769;&quot;&gt;Luật tuyển sinh, lớp, lịch, điểm danh, học phí&lt;br&gt;PERMS · R.atomic() hoàn tác · Tham số CFG&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#3E63C9;strokeWidth=1.5;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer3">
+          <mxGeometry x="20" y="42" width="295" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="l3-access" value="&lt;b&gt;access.js &amp;amp; balance.js&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#364769;&quot;&gt;ROLE_MENU · branchOfManager&lt;br&gt;Sổ cái &amp;amp; phân bổ nguồn số dư HV&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#3E63C9;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer3">
+          <mxGeometry x="335" y="42" width="245" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="l3-io" value="&lt;b&gt;Tiện ích &amp;amp; Tích hợp (src/lib/*)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#364769;&quot;&gt;xlsx.js · leads-import.js · util.js (In A4/A5)&lt;br&gt;site-data.js (Xuất web) · seed.js&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#3E63C9;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer3">
+          <mxGeometry x="600" y="42" width="260" height="76" as="geometry" />
+        </mxCell>
+
+        <!-- Layer 4: Persistence & 3-Layer Backup -->
+        <mxCell id="layer4" value="&lt;b&gt;4. Tầng Lưu trữ &amp;amp; Bảo vệ Dữ liệu 3 lớp (Persistence &amp;amp; Backup Layer)&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;rounded=0;startSize=28;fillColor=#D6F3F1;strokeColor=#238380;fontColor=#132347;fontFamily=Helvetica;fontSize=12;swimlaneFillColor=#FFFFFF;" vertex="1" parent="grp-internal">
+          <mxGeometry x="20" y="528" width="880" height="232" as="geometry" />
+        </mxCell>
+        <mxCell id="l4-ls" value="&lt;b&gt;localStorage&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10.5px;color:#364769;&quot;&gt;CSDL chính (20 bảng + meta)&lt;br&gt;abc_center_db_react_v1&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#EFFAF9;strokeColor=#238380;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer4">
+          <mxGeometry x="20" y="46" width="200" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="l4-ss" value="&lt;b&gt;sessionStorage&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10.5px;color:#364769;&quot;&gt;Phiên đăng nhập hiện tại&lt;br&gt;(theo từng tab)&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#EFFAF9;strokeColor=#238380;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer4">
+          <mxGeometry x="240" y="46" width="180" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="l4-idb" value="&lt;b&gt;IndexedDB (Lớp 1)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10.5px;color:#364769;&quot;&gt;abc_center_backups&lt;br&gt;10 snapshot + 3 bản hoàn tác&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#EFFAF9;strokeColor=#238380;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer4">
+          <mxGeometry x="440" y="46" width="200" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="l4-fs" value="&lt;b&gt;Thư mục máy (Lớp 2 &amp;amp; 3)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:10.5px;color:#364769;&quot;&gt;File System Access API (30 ngày)&lt;br&gt;Xuất / Nạp tệp JSON thủ công&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#EFFAF9;strokeColor=#238380;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="layer4">
+          <mxGeometry x="660" y="46" width="200" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="l4-valid" value="&lt;b&gt;backup.js &amp;amp; backup-data.js (validateBackup)&lt;/b&gt; — Tự động sao lưu nền, kiểm định cấu trúc 20 bảng, khóa ngoại &amp;amp; lưu giữ bản gốc khi JSON hỏng" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#F0F7F6;strokeColor=#238380;fontColor=#132347;fontFamily=Helvetica;fontSize=11.5;" vertex="1" parent="layer4">
+          <mxGeometry x="20" y="164" width="840" height="48" as="geometry" />
+        </mxCell>
+
+        <!-- Main Right Top Container: Public Web -->
+        <mxCell id="grp-web" value="&lt;b&gt;WEBSITE TUYỂN SINH CÔNG KHAI (dist-web · cổng 5180)&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;rounded=0;startSize=32;fillColor=#F6F9FF;strokeColor=#258F8C;strokeWidth=2;fontColor=#132347;fontFamily=Helvetica;fontSize=12;swimlaneFillColor=#F6F9FF;" vertex="1" parent="1">
+          <mxGeometry x="1120" y="230" width="480" height="485" as="geometry" />
+        </mxCell>
+        <mxCell id="w-app" value="&lt;b&gt;web.jsx + pages/landing.jsx&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;Trang chủ tuyển sinh tĩnh (không có mã quản trị/đăng nhập)&lt;br&gt;Khóa học · Lịch khai giảng · Đội ngũ GV · Form học thử&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#258F8C;strokeWidth=1.5;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="grp-web">
+          <mxGeometry x="30" y="52" width="420" height="82" as="geometry" />
+        </mxCell>
+        <mxCell id="w-cfg" value="&lt;b&gt;site.config.js &amp;amp; Vite SEO Plugin&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;Hotline · Zalo · Ảnh · Meta OpenGraph · robots.txt · sitemap.xml&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#7FD4D0;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="grp-web">
+          <mxGeometry x="30" y="160" width="420" height="66" as="geometry" />
+        </mxCell>
+        <mxCell id="w-data" value="&lt;b&gt;public/site-data.json&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#364769;&quot;&gt;Dữ liệu công khai (Khóa học, Lớp mở, Cơ sở, GV)&lt;/span&gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#EFFAF9;strokeColor=#258F8C;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="grp-web">
+          <mxGeometry x="30" y="256" width="420" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="w-lead" value="&lt;b&gt;Dịch vụ nhận Lead bên ngoài (SITE.lead.endpoint)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;Google Sheets / Form Webhook / Backend (qua lead.js)&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF8EB;strokeColor=#D98A1C;strokeWidth=1.5;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="grp-web">
+          <mxGeometry x="30" y="376" width="420" height="74" as="geometry" />
+        </mxCell>
+
+        <!-- Main Right Bottom Container: Outputs -->
+        <mxCell id="grp-out" value="&lt;b&gt;XUẤT DỮ LIỆU &amp;amp; ĐẦU RA NGHIỆP VỤ (CLIENT-SIDE I/O)&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;rounded=0;startSize=32;fillColor=#FFFDF5;strokeColor=#D98A1C;strokeWidth=2;fontColor=#132347;fontFamily=Helvetica;fontSize=12;swimlaneFillColor=#FFFDF5;" vertex="1" parent="1">
+          <mxGeometry x="1120" y="750" width="480" height="260" as="geometry" />
+        </mxCell>
+        <mxCell id="o-xlsx" value="&lt;b&gt;Nhập / Xuất tệp Excel (.xlsx) &amp;amp; CSV&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;Học viên · Khách tư vấn · Phiếu thu · Chấm công · Bảng điểm · Lãi/Lỗ&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D98A1C;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="grp-out">
+          <mxGeometry x="30" y="54" width="420" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="o-print" value="&lt;b&gt;Mẫu in trực tiếp (A4 / A5)&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:11px;color:#4E5F80;&quot;&gt;Biên lai học phí A5 (đọc số bằng chữ) · Phiếu kết quả A4 · Giấy chứng nhận&lt;/span&gt;" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D98A1C;fontColor=#132347;fontFamily=Helvetica;" vertex="1" parent="grp-out">
+          <mxGeometry x="30" y="152" width="420" height="74" as="geometry" />
+        </mxCell>
+
+        <!-- Edges -->
+        <mxCell id="e-staff-l1" value="Thao tác UI" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#132347;strokeWidth=1.8;fontFamily=Helvetica;fontSize=11;fontColor=#132347;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.293;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="actor-staff" target="grp-internal">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e-guest-web" value="Truy cập HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#3E63C9;strokeWidth=1.8;fontFamily=Helvetica;fontSize=11;fontColor=#3E63C9;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="actor-guest" target="grp-web">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e-test-rules" value="Kiểm thử trực tiếp R.*" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;dashed=1;strokeColor=#238380;strokeWidth=1.6;fontFamily=Helvetica;fontSize=11;fontColor=#1E6B69;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.25;entryDx=0;entryDy=0;" edge="1" parent="1" source="actor-test" target="layer3">
+          <mxGeometry x="-0.15" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1040" y="135" />
+              <mxPoint x="1040" y="628" />
+            </Array>
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="e-l1-l2" value="useStore() / commit()" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#3E63C9;strokeWidth=1.6;fontFamily=Helvetica;fontSize=11;fontColor=#364769;" edge="1" parent="grp-internal" source="layer1" target="layer2">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e-l2-l3" value="Gọi R.* (R.atomic + PERMS)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#3E63C9;strokeWidth=1.6;fontFamily=Helvetica;fontSize=11;fontColor=#364769;" edge="1" parent="grp-internal" source="layer2" target="layer3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e-l3-l4" value="Đọc / Ghi CSDL &amp;amp; Sao lưu nền" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#238380;strokeWidth=1.6;fontFamily=Helvetica;fontSize=11;fontColor=#1E6B69;" edge="1" parent="grp-internal" source="layer3" target="layer4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e-w-cfg" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#258F8C;strokeWidth=1.4;" edge="1" parent="grp-web" source="w-app" target="w-cfg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-w-data" value="fetch()" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#258F8C;strokeWidth=1.4;fontFamily=Helvetica;fontSize=10.5;fontColor=#1E6B69;" edge="1" parent="grp-web" source="w-cfg" target="w-data">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-w-lead" value="POST Form tư vấn" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#D98A1C;strokeWidth=1.4;fontFamily=Helvetica;fontSize=10.5;fontColor=#B46B0E;" edge="1" parent="grp-web" source="w-data" target="w-lead">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e-export-web" value="Xuất site-data.json" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;dashed=1;strokeColor=#258F8C;strokeWidth=1.6;fontFamily=Helvetica;fontSize=11;fontColor=#1E6B69;exitX=1;exitY=0.4;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="l3-io" target="w-data">
+          <mxGeometry x="0.05" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1040" y="666" />
+              <mxPoint x="1040" y="529" />
+            </Array>
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+
+        <mxCell id="e-export-out" value="Xuất .xlsx / In A4-A5" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;strokeColor=#D98A1C;strokeWidth=1.6;fontFamily=Helvetica;fontSize=11;fontColor=#B46B0E;exitX=1;exitY=0.75;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="l3-io" target="grp-out">
+          <mxGeometry x="0.1" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1040" y="693" />
+              <mxPoint x="1040" y="880" />
+            </Array>
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

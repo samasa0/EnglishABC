@@ -1,6 +1,0 @@
-@EnglishABC.Api_HostAddress = http://localhost:5120
-
-GET {{EnglishABC.Api_HostAddress}}/weatherforecast/
-Accept: application/json
-
-###

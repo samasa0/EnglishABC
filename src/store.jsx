@@ -2,181 +2,275 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Seed } from './lib/seed.js';
 import { R } from './lib/rules.js';
 import { recordAudit } from './lib/audit.js';
-import { Api } from './lib/api.js';
+import { branchOfManager, isSystemManager } from './lib/access.js';
+import { branchView, mergeBranchView } from './lib/branch-db.js';
+import { hasDbTables, validateBackup } from './lib/backup-data.js';
 import { confetti } from './fx.jsx';
+import * as Backup from './lib/backup.js';
 
-const SKEY = 'abc_center_user_react';
+const KEY = 'abc_center_db_react_v1', SKEY = 'abc_center_user_react', BKEY = 'abc_center_last_backup_react', BACKUP_DAYS = 7;
 const Ctx = createContext(null);
 export const useStore = () => useContext(Ctx);
 
+const readRaw = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
+const storedRev = () => { try { const s = localStorage.getItem(KEY); return s === null ? 0 : JSON.parse(s).meta?.rev ?? 0; } catch { return null; } };
+const write = (db) => { try { localStorage.setItem(KEY, JSON.stringify(db)); return true; } catch { return false; } };
+
+/* Nạp dữ liệu: không bao giờ làm trắng trang và không tự xóa dữ liệu người dùng */
+function loadDb() {
+  let notice = null;
+  let raw;
+  try { raw = localStorage.getItem(KEY); }
+  catch { return { error: 'Không đọc được bộ nhớ trình duyệt. Hãy kiểm tra quyền lưu trữ của trang rồi tải lại.' }; }
+  if (raw !== null) {
+    let d = null; try { d = JSON.parse(raw); } catch { /* dữ liệu hỏng */ }
+    if (hasDbTables(d)) {
+      R.migrate(d);
+      if (R.prepareDefaultBranchManagers(d)) {
+        const rev = d.meta.rev || 0;
+        d.meta.rev = rev + 1;
+        if (readRaw() !== raw || !write(d)) {
+          d.meta.rev = rev;
+          delete d.meta.branchManagersPrepared;
+        }
+      }
+      return { db: d, notice };
+    }
+    const archive = KEY + '_corrupt_' + Date.now();
+    try { localStorage.setItem(archive, raw); }
+    catch { return { error: 'Dữ liệu hiện tại gặp lỗi và trình duyệt không ghi được bản lưu riêng. Bản gốc vẫn được giữ. Hãy liên hệ quản lý toàn hệ thống để khôi phục.' }; }
+    notice = 'Dữ liệu đã lưu không hợp lệ. Bản gốc đã được lưu riêng và hệ thống nạp lại dữ liệu demo.';
+  }
+  let d;
+  try { d = Seed.build(); } catch (e) {
+    console.error('Seed.build lỗi', e); d = Seed.minimal();
+    notice = (notice ? notice + ' ' : '') + 'Không tạo được dữ liệu demo đầy đủ nên đã nạp dữ liệu nền (chưa có lớp).';
+  }
+  R.migrate(d); R.prepareDefaultBranchManagers(d); d.meta.rev = 0;
+  if (raw !== null && readRaw() !== raw) return { error: 'Dữ liệu đã thay đổi trong lúc tạo bản lưu riêng. Hãy tải lại trang.' };
+  if (!write(d) && raw !== null) return { error: 'Bản gốc đã được lưu riêng. Trình duyệt không ghi được dữ liệu demo. Hãy kiểm tra dung lượng rồi tải lại trang.' };
+  return { db: d, notice };
+}
+
 export function StoreProvider({ children }) {
-  // Khởi tạo khung dữ liệu rỗng trong lúc chờ tải từ SQL Server
-  const [db] = useState(() => Seed.minimal());
-  const [loading, setLoading] = useState(true);
+  const [boot] = useState(loadDb);
+  if (boot.error) return (
+    <main className="grid min-h-screen place-items-center bg-[#f4f7fe] p-6">
+      <div role="alert" className="max-w-lg rounded-none border border-[#e2eaf6] bg-white p-8 shadow-soft">
+        <h1 className="text-xl font-bold text-rose-700">Chưa thể mở dữ liệu</h1>
+        <p className="mt-3 text-sm text-[#4e5f80]">{boot.error}</p>
+        <button type="button" onClick={() => location.reload()} className="mt-5 rounded-none border border-[#2b4cb0] bg-[#2b4cb0] px-4 py-2 text-sm font-semibold text-white">Tải lại trang</button>
+      </div>
+    </main>
+  );
+  return <LoadedStore boot={boot}>{children}</LoadedStore>;
+}
+
+function LoadedStore({ boot, children }) {
+  const db = boot.db; // lớp rules sửa db rồi commit() để lưu và vẽ lại
   const [ver, setVer] = useState(0);
   const [unsaved, setUnsaved] = useState(false);
-  const [user, setUserState] = useState(() => {
-    try {
-      const saved = sessionStorage.getItem(SKEY);
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [user, setUserState] = useState(() => { try { return db.users.find((u) => !u.pendingSetup && u.id === sessionStorage.getItem(SKEY)) || null; } catch { return null; } });
+  const branchId = branchOfManager(user);
+  const visibleDb = useMemo(() => branchId ? branchView(db, user) : db, [db, user, branchId, ver]);
   const [toasts, setToasts] = useState([]);
   const [modal, setModal] = useState(null);
-  const snap = useRef(JSON.stringify(db));
-  const userRef = useRef(null);
+  // Nhắc sao lưu: dữ liệu chỉ nằm trong trình duyệt này, xóa dữ liệu duyệt web là mất. Tính số ngày kể từ lần sao lưu gần nhất (hoặc lần dùng đầu tiên).
+  const [backupAge, setBackupAge] = useState(() => {
+    try { const t = Number(localStorage.getItem(BKEY)); if (!t) { localStorage.setItem(BKEY, String(Date.now())); return 0; } return Math.floor((Date.now() - t) / 864e5); } catch { return 0; }
+  });
+  const [remindHidden, setRemindHidden] = useState(false);
+  const [bk, setBk] = useState({ state: 'none', name: '', snapAt: 0, folderAt: 0, error: '' });
+  const refreshBk = useCallback(async () => { const f = await Backup.folder.state().catch(() => ({ state: 'none', name: '' })), m = Backup.status(); setBk({ state: f.state, name: f.name, snapAt: m.snapAt, folderAt: m.folderAt, error: m.lastError }); return f; }, []);
+  const runAuto = useCallback(async (json, force) => {
+    const r = await Backup.auto(json, { force });
+    if (r && r.folder) { try { localStorage.setItem(BKEY, String(Date.now())); } catch { /* bỏ qua */ } setBackupAge(0); }
+    await refreshBk(); return r;
+  }, [refreshBk]);
+  useEffect(() => { refreshBk(); }, [refreshBk]);
+  useEffect(() => { try { navigator.storage?.persist?.(); } catch { /* xin trình duyệt không tự dọn dữ liệu; bỏ qua nếu không hỗ trợ */ } }, []);
+  const snap = useRef(JSON.stringify(db)), userRef = useRef(null); // snap = trạng thái đã lưu gần nhất, dùng để lập nhật ký thay đổi
   userRef.current = user;
+  const visibleRef = useRef(visibleDb);
+  visibleRef.current = visibleDb;
 
   const toast = useCallback((msg, type) => {
     const id = Math.random();
     setToasts((t) => [...t, { id, msg, type }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), type === 'err' ? 7000 : 3000);
   }, []);
+  useEffect(() => { if (boot.notice) toast(boot.notice, 'err'); }, [boot, toast]);
 
   const replaceDb = useCallback((d) => {
-    Object.keys(db).forEach((k) => delete db[k]);
-    Object.assign(db, d);
-    snap.current = JSON.stringify(db);
-    setVer((v) => v + 1);
+    const active = userRef.current, updated = active && d.users.find((x) => x.id === active.id && !x.pendingSetup);
+    if (active && (!updated || active.role !== updated.role || branchOfManager(active) !== branchOfManager(updated))) setModal(null);
+    Object.keys(db).forEach((k) => delete db[k]); Object.assign(db, d); snap.current = JSON.stringify(db);
+    userRef.current = updated || null;
+    if (active && !updated) { try { sessionStorage.removeItem(SKEY); } catch { /* bỏ qua */ } }
+    setUserState(userRef.current); setUnsaved(false); setVer((v) => v + 1);
   }, [db]);
+  const reload = useCallback(() => { // nạp lại bản đã lưu (bỏ thay đổi chưa lưu)
+    try { const d = JSON.parse(readRaw()); if (hasDbTables(d)) { replaceDb(R.migrate(d)); return true; } } catch { /* bỏ qua */ }
+    return false;
+  }, [replaceDb]);
 
-  // Nạp dữ liệu từ SQL Server khi mở ứng dụng
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const serverDb = await Api.fetchDb();
-        if (!active) return;
-
-        // Nếu SQL Server chưa có đợt học/học viên (mới chỉ có dữ liệu nền), tự sinh dữ liệu demo và đồng bộ lên DB
-        if (!serverDb.terms || serverDb.terms.length === 0) {
-          const demo = Seed.build();
-          R.migrate(demo);
-          await Api.commitDb(demo);
-          replaceDb(demo);
-        } else {
-          R.migrate(serverDb);
-          R.syncAuto(serverDb);
-          replaceDb(serverDb);
-        }
-      } catch (e) {
-        if (active) toast('Không kết nối được Backend (.NET): ' + e.message, 'err');
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => { active = false; };
-  }, [replaceDb, toast]);
-
-  // Lưu thay đổi đồng bộ lên SQL Server
-  const commit = useCallback((label) => {
-    db.meta.rev = (db.meta.rev || 0) + 1;
-    let entry = null;
-    try {
-      entry = recordAudit(db, JSON.parse(snap.current), userRef.current, label);
-    } catch { /* bỏ qua lỗi audit */ }
-
-    snap.current = JSON.stringify(db);
-    setVer((v) => v + 1);
-
-    Api.commitDb(db)
-      .then(() => setUnsaved(false))
-      .catch((e) => {
-        if (entry) db.audit.pop();
-        setUnsaved(true);
-        toast('Lỗi lưu dữ liệu xuống SQL Server: ' + e.message, 'err');
-      });
-
-    return true;
-  }, [db, toast]);
-
-  const act = useCallback((fn, okMsg, celebrate) => {
-    try {
-      const r = fn();
-      if (!commit((typeof r === 'string' ? r : okMsg) || 'Thao tác')) return false;
-      toast(typeof r === 'string' ? r : okMsg || 'Thành công', 'ok');
-      if (celebrate) confetti();
-      return true;
-    } catch (e) {
-      toast(e.message, 'err');
-      return false;
+  /* Lưu dữ liệu. Trả về true khi đã lưu. Thất bại (hết dung lượng, bị chặn, tab khác đã ghi trước) thì hoàn tác và báo lỗi rõ ràng. */
+  const commit = useCallback((label, opts = {}) => {
+    const { system = false, selfPassword = false, replacement } = opts || {};
+    if (replacement && !isSystemManager(userRef.current)) return false;
+    // Tài khoản chỉ xem (chủ trung tâm): bỏ mọi thay đổi vừa làm trên bộ nhớ, trừ đổi mật khẩu của chính mình và việc hệ thống tự cập nhật
+    if (R.readOnly(userRef.current) && !system && !selfPassword) {
+      reload(); toast('Tài khoản chỉ xem: bạn không thể thay đổi dữ liệu.', 'err'); return false;
     }
+    if (storedRev() !== (db.meta.rev || 0)) {
+      reload(); toast('Dữ liệu đã được thay đổi ở tab/cửa sổ khác. Đã tải bản mới nhất – hãy thực hiện lại thao tác vừa rồi.', 'err'); return false;
+    }
+    const actor = userRef.current, scoped = !system && branchOfManager(actor);
+    let candidate = replacement || db;
+    if (scoped) {
+      try { candidate = mergeBranchView(db, visibleRef.current, actor); }
+      catch (e) { setVer((v) => v + 1); toast(e.message, 'err'); return false; }
+    }
+    candidate.meta.rev = (db.meta.rev || 0) + 1;
+    let entry = null; try { entry = recordAudit(candidate, JSON.parse(snap.current), actor, label); } catch { /* nhật ký lỗi không được chặn việc lưu */ }
+    if (!write(candidate)) {
+      if (candidate === db) {
+        if (entry) db.audit.pop();
+        db.meta.rev -= 1;
+      } else setVer((v) => v + 1);
+      const rolledBack = replacement || scoped || reload();
+      if (!rolledBack) setUnsaved(true);
+      toast('Không lưu được dữ liệu (bộ nhớ trình duyệt đầy hoặc bị chặn). ' + (rolledBack ? 'Thao tác vừa rồi đã được hoàn tác.' : 'Thay đổi chỉ tồn tại tạm thời – hãy bấm “Sao lưu dữ liệu”.'), 'err'); return false;
+    }
+    if (replacement) replaceDb(candidate);
+    else {
+      if (candidate !== db) Object.assign(db, candidate);
+      snap.current = JSON.stringify(db); setUnsaved(false); setVer((v) => v + 1);
+    }
+    runAuto(snap.current, false); // sao lưu tự động (bản chụp + thư mục), chạy nền, không chặn thao tác
+    return true;
+  }, [db, reload, replaceDb, toast, runAuto]);
+
+  const syncDue = useCallback(() => {
+    if (!userRef.current) return;
+    try {
+      const { reservations, holds, repaired } = R.syncAuto(db);
+      if (holds || reservations || repaired) commit('Tự động cập nhật đăng ký và yêu cầu học vụ', { system: true });
+    } catch (e) { toast(e.message, 'err'); }
+  }, [db, commit, toast]);
+  useEffect(() => {
+    if (!user) return undefined;
+    syncDue();
+    const timer = setInterval(syncDue, 60000);
+    const onVisible = () => { if (!document.hidden) syncDue(); };
+    addEventListener('focus', syncDue);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      removeEventListener('focus', syncDue);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [user, syncDue]);
+
+  // Tab khác ghi dữ liệu → đồng bộ ngay để không ghi đè mất thay đổi
+  useEffect(() => {
+    const f = (e) => { if (e.key === KEY && e.newValue && reload()) toast('Dữ liệu vừa được cập nhật từ tab/cửa sổ khác.', 'info'); };
+    addEventListener('storage', f); return () => removeEventListener('storage', f);
+  }, [reload, toast]);
+  // Nhấn phím Esc để đóng hộp thoại đang mở
+  useEffect(() => {
+    if (!modal) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setModal(null); };
+    addEventListener('keydown', onKey); return () => removeEventListener('keydown', onKey);
+  }, [modal]);
+
+  const act = useCallback((fn, okMsg, celebrate) => { // chạy một thao tác nghiệp vụ, báo kết quả bằng toast
+    try { const r = fn(); if (!commit((typeof r === 'string' ? r : okMsg) || 'Thao tác')) return false; toast(typeof r === 'string' ? r : okMsg || 'Thành công', 'ok'); if (celebrate) confetti(); return true; }
+    catch (e) { toast(e.message, 'err'); return false; }
+  }, [commit, toast]);
+  const setUser = useCallback((u) => {
+    userRef.current = u;
+    if (!u) setModal(null); // đăng xuất thì đóng mọi hộp thoại đang mở
+    setUserState(u); try { u ? sessionStorage.setItem(SKEY, u.id) : sessionStorage.removeItem(SKEY); } catch { /* bỏ qua */ }
+  }, []);
+  const reset = useCallback(() => {
+    if (!isSystemManager(userRef.current)) return;
+    const fresh = Seed.build(); R.prepareDefaultBranchManagers(fresh);
+    if (commit('Khôi phục dữ liệu demo', { replacement: fresh })) toast('Đã khôi phục dữ liệu demo', 'ok');
   }, [commit, toast]);
 
-  const setUser = useCallback((u) => {
-    if (u) {
-      const n = R.syncAuto(db);
-      if (n.holds || n.reservations) commit('Tự động cập nhật giữ chỗ quá hạn / hạn bảo lưu');
-    }
-    setUserState(u);
-    try {
-      u ? sessionStorage.setItem(SKEY, JSON.stringify(u)) : sessionStorage.removeItem(SKEY);
-    } catch { /* bỏ qua */ }
-  }, [db, commit]);
-
-  const reset = useCallback(async () => {
-    try {
-      const fresh = Seed.build();
-      R.migrate(fresh);
-      await Api.commitDb(fresh);
-      replaceDb(fresh);
-      toast('Đã khôi phục dữ liệu demo lên SQL Server', 'ok');
-    } catch (e) {
-      toast('Lỗi khôi phục dữ liệu: ' + e.message, 'err');
-    }
-  }, [replaceDb, toast]);
-
   const exportData = useCallback(() => {
-    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `abc-english-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    if (!isSystemManager(userRef.current)) return;
+    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `abc-english-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(a.href);
+    try { localStorage.setItem(BKEY, String(Date.now())); } catch { /* bỏ qua */ } setBackupAge(0);
   }, [db]);
-
+  const applyBackup = useCallback(async (json, label, requireSnapshot) => {
+    const actor = userRef.current;
+    if (!isSystemManager(actor)) return false;
+    const revision = db.meta.rev || 0;
+    const candidate = validateBackup(JSON.parse(json));
+    R.syncAuto(candidate);
+    R.prepareDefaultBranchManagers(candidate);
+    try { await Backup.snapshots.add(JSON.stringify(db), 'Trước khi khôi phục'); }
+    catch (e) { if (requireSnapshot) throw e; }
+    if (userRef.current?.id !== actor.id || !isSystemManager(userRef.current)) return false;
+    if ((db.meta.rev || 0) !== revision) throw new Error('Dữ liệu vừa thay đổi trong lúc chuẩn bị khôi phục. Vui lòng thử lại.');
+    if (!commit(label, { replacement: candidate })) return false;
+    toast(label, 'ok');
+    return true;
+  }, [db, commit, toast]);
   const importData = useCallback(async (file) => {
+    const actor = userRef.current;
+    if (!isSystemManager(actor)) return;
     try {
-      const d = JSON.parse(await file.text());
-      R.migrate(d);
-      await Api.commitDb(d);
-      replaceDb(d);
-      toast('Đã nạp bản sao lưu lên SQL Server', 'ok');
-    } catch (e) {
-      toast(e.message || 'Không đọc được tệp sao lưu.', 'err');
+      const json = await file.text();
+      if (userRef.current?.id === actor.id) await applyBackup(json, 'Đã nạp bản sao lưu', false);
+    } catch (e) { toast(e.message || 'Không đọc được tệp sao lưu.', 'err'); }
+  }, [applyBackup, toast]);
+
+  /* --- Trung tâm sao lưu --- */
+  const backupNow = useCallback(async () => {
+    if (!isSystemManager(userRef.current)) return;
+    const r = await runAuto(JSON.stringify(db), true);
+    if (r.error) toast(r.error, 'err');
+    else if (r.folder?.retainedNewer) toast(`Đã giữ bản mới hơn trong thư mục (${r.folder.file}).`, 'ok');
+    else toast(r.folder ? `Đã sao lưu vào thư mục (${r.folder.file})` : 'Đã lưu bản chụp trong trình duyệt', 'ok');
+  }, [db, runAuto, toast]);
+  const pickFolder = useCallback(async () => {
+    if (!isSystemManager(userRef.current)) return;
+    try {
+      await Backup.folder.pick();
+      const r = await runAuto(JSON.stringify(db), true);
+      const msg = r.folder?.retainedNewer ? 'Đã chọn thư mục và giữ bản sao lưu mới hơn'
+        : r.folder ? `Đã chọn thư mục và ghi bản sao lưu (${r.folder.file})` : 'Đã chọn thư mục sao lưu';
+      toast(r.error || msg, r.error ? 'err' : 'ok');
     }
-  }, [replaceDb, toast]);
-
-  const value = useMemo(
-    () => ({ db, ver, loading, user, setUser, commit, toast, act, reset, exportData, importData, modal, openModal: setModal, closeModal: () => setModal(null) }),
-    [db, ver, loading, user, setUser, commit, toast, act, reset, exportData, importData, modal]
-  );
-
-  if (loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600">
-        Đang tải dữ liệu từ SQL Server...
-      </div>
-    );
-  }
-
+    catch (e) { if (e && e.name !== 'AbortError') toast(e.message || 'Không chọn được thư mục.', 'err'); }
+  }, [db, runAuto, toast]);
+  const regrantFolder = useCallback(async () => {
+    if (!isSystemManager(userRef.current)) return;
+    try { const f = await Backup.folder.regrant(); if (f.state === 'granted') await runAuto(JSON.stringify(db), true); else await refreshBk(); toast(f.state === 'granted' ? 'Đã cho phép ghi vào thư mục sao lưu' : 'Chưa được cấp quyền ghi vào thư mục', f.state === 'granted' ? 'ok' : 'err'); }
+    catch (e) { toast(e.message || 'Không cấp lại được quyền.', 'err'); }
+  }, [db, runAuto, refreshBk, toast]);
+  const forgetFolder = useCallback(async () => { if (!isSystemManager(userRef.current)) return; await Backup.folder.forget(); await refreshBk(); toast('Đã bỏ thư mục sao lưu (các tệp trong thư mục vẫn còn nguyên).', 'ok'); }, [refreshBk, toast]);
+  const restoreJson = useCallback(async (json, from) => { // khôi phục từ chuỗi JSON (bản chụp hoặc tệp trong thư mục)
+    try {
+      if (await applyBackup(json, `Đã khôi phục dữ liệu từ ${from}`, true)) { await refreshBk(); return true; }
+    } catch (e) { toast(e.message || 'Không khôi phục được.', 'err'); }
+    return false;
+  }, [applyBackup, refreshBk, toast]);
+  const value = useMemo(() => ({ bk, backupNow, pickFolder, regrantFolder, forgetFolder, restoreJson, refreshBk, db: visibleDb, ver, user, setUser, commit, toast, act, reset, exportData, importData, modal, openModal: setModal, closeModal: () => setModal(null) }),
+    [bk, backupNow, pickFolder, regrantFolder, forgetFolder, restoreJson, refreshBk, visibleDb, ver, user, setUser, commit, toast, act, reset, exportData, importData, modal]);
   return (
     <Ctx.Provider value={value}>
-      {unsaved && (
-        <div className="fixed inset-x-0 top-0 z-[98] flex flex-wrap items-center justify-center gap-3 bg-red-600 px-4 py-2 text-sm font-semibold text-white">
-          ⚠️ Lỗi đồng bộ với SQL Server – vui lòng kiểm tra lại Backend .NET.
-        </div>
-      )}
+      {unsaved && <div className="fixed inset-x-0 top-0 z-[98] flex flex-wrap items-center justify-center gap-3 bg-red-600 px-4 py-2 text-sm font-semibold text-white">⚠️ Dữ liệu CHƯA được lưu vào trình duyệt – có thể mất khi tải lại trang. {isSystemManager(user) ? <button onClick={exportData} className="rounded-none bg-white px-3 py-1 text-red-700">Sao lưu dữ liệu</button> : 'Liên hệ quản lý toàn hệ thống để sao lưu.'}</div>}
+      {isSystemManager(user) && !unsaved && bk.state === 'prompt' && <div className="fixed inset-x-0 top-0 z-[96] flex flex-wrap items-center justify-center gap-3 bg-sky-600 px-4 py-2 text-sm font-semibold text-white">📁 Thư mục sao lưu “{bk.name}” cần được cho phép lại sau khi mở trình duyệt. <button onClick={regrantFolder} className="cursor-pointer rounded-none bg-white px-3 py-0.5 font-bold text-sky-700">Cho phép</button></div>}
+      {isSystemManager(user) && !unsaved && !remindHidden && backupAge >= BACKUP_DAYS && <div className="fixed inset-x-0 top-0 z-[97] flex flex-wrap items-center justify-center gap-3 bg-amber-500 px-4 py-2 text-sm font-semibold text-white">💾 Đã {backupAge} ngày chưa sao lưu. Dữ liệu chỉ nằm trong trình duyệt này – xóa dữ liệu duyệt web sẽ mất hết. <button onClick={exportData} className="rounded-none bg-white px-3 py-1 text-amber-700">Sao lưu ngay</button><button onClick={() => setRemindHidden(true)} className="rounded-none bg-white/20 px-3 py-1 hover:bg-white/30">Để sau</button></div>}
       {children}
       {modal}
       <div className="fixed right-4 bottom-4 z-[99] flex flex-col gap-2">
-        {toasts.map((t) => (
-          <div key={t.id} className={`max-w-sm animate-toast rounded-xl px-4 py-2.5 text-sm text-white shadow-xl ${t.type === 'err' ? 'bg-red-600' : t.type === 'ok' ? 'bg-green-600' : 'bg-slate-900'}`}>
-            {t.msg}
-          </div>
-        ))}
+        {toasts.map((t) => <div key={t.id} className={`max-w-sm rounded-none px-4 py-2.5 text-sm font-semibold text-white shadow-lg ${t.type === 'err' ? 'bg-rose-600' : t.type === 'ok' ? 'bg-teal-600' : 'bg-[#132347]'}`}>{t.msg}</div>)}
       </div>
     </Ctx.Provider>
   );
@@ -184,10 +278,6 @@ export function StoreProvider({ children }) {
 
 export function useHash() {
   const [h, setH] = useState(location.hash);
-  useEffect(() => {
-    const f = () => setH(location.hash);
-    addEventListener('hashchange', f);
-    return () => removeEventListener('hashchange', f);
-  }, []);
+  useEffect(() => { const f = () => setH(location.hash); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
   return h.replace(/^#\/?/, '').split('/');
 }
