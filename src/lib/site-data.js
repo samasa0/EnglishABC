@@ -13,11 +13,11 @@ export function publicData(db) {
     version: 1,
     generatedAt: new Date().toISOString(),
     branches: db.branches.map(({ id, name, address, phone }) => ({ id, name, address, phone })),
-    courses: db.courses.map(({ id, code, name, sessions, fee, desc }) => ({ id, code, name, sessions, fee, desc: desc || '' })),
+    courses: db.courses.map(({ id, code, name, level, sessions, fee, desc }) => ({ id, code, name, level: level ?? 0, sessions, fee, desc: desc || '' })),
     teachers: teachers.map(({ id, name, specialty, photo, degree, ielts, bio }) => ({ id, name, specialty: specialty || '', photo: photo || '', degree: degree || '', ielts: ielts || '', bio: bio || '' })),
     classes: db.classes.filter((c) => c.status === 'Mở đăng ký').map((c) => ({
-      id: c.id, code: c.code, courseId: c.courseId, branchId: c.branchId, startDate: c.startDate || '',
-      schedule: R.scheduleText(c), seats: Math.max(0, R.classMax(c) - live(c.id)),
+      id: c.id, code: c.code, courseId: c.courseId, branchId: c.branchId, teacherId: c.teacherId || '', startDate: c.startDate || '', endDate: c.endDate || '',
+      maxStudents: R.classMax(c), schedule: R.scheduleText(c), seats: Math.max(0, R.classMax(c) - live(c.id)),
     })),
     stats: {
       branches: db.branches.length,

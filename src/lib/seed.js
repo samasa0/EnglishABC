@@ -29,9 +29,16 @@ const Seed = {
       { id: 'co6', code: 'IELTS', name: 'IELTS Foundation 5.0', level: 4, fee: 6200000, sessions: 24, desc: 'Luyện thi IELTS bài bản với giáo viên chấm chữa kỹ.' },
     ];
     const teachers = [
-      ['Nguyễn Thu Hà', 'Giao tiếp'], ['Trần Minh Quân', 'IELTS'], ['Lê Phương Anh', 'Thiếu nhi'],
-      ['Phạm Đức Long', 'Giao tiếp'], ['Hoàng Mai Linh', 'IELTS'], ['Vũ Thanh Tùng', 'Giao tiếp'],
-    ].map(([name, specialty], i) => ({ id: 'gv' + (i + 1), code: 'GV' + String(i + 1).padStart(3, '0'), name, phone: '09010000' + (i + 1) + '0', email: `gv${i + 1}@abc.edu.vn`, specialty, status: 'Đang dạy' }));
+      ['Phan Thành An', 'Giao tiếp & Phản xạ', 'images/gv-1.jpg', 'ThS. TESOL Quốc tế', '8.0', 'Chuyên luyện phản xạ hội thoại & Idioms tự nhiên, giúp học viên mất gốc bật nói tự tin ngay tại lớp.'],
+      ['Trần Minh Phúc', 'Luyện thi IELTS', 'images/gv-2.jpg', 'CELTA · Cử nhân Sư phạm Anh', '8.5', 'Chuyên gia IELTS Speaking & Writing (8.5 Speaking), sửa chi tiết tư duy lập luận và từ vựng học thuật.'],
+      ['Phạm Minh Gia Anh', 'Ngữ pháp & Học thuật', 'images/gv-3.jpg', 'Cử nhân Sư phạm Tiếng Anh', '8.0', 'Hệ thống hóa cấu trúc ngữ pháp B1–B2 bằng sơ đồ trực quan, dễ hiểu, áp dụng viết và nói chuẩn xác.'],
+      ['Đồng Hữu Minh Tiến', 'Cambridge & Giao tiếp', 'images/gv-4.jpg', 'Chứng chỉ Giảng dạy Cambridge', '8.0', 'Phong cách giảng dạy trẻ trung, thực chiến qua cụm động từ (Phrasal Verbs) và tình huống đời sống.'],
+      ['Nguyễn Trung Tâm', 'Từ vựng & Giao tiếp ứng dụng', 'images/gv-5.jpg', 'ThS. Phương pháp Giảng dạy TESOL', '8.0', 'Mở rộng vốn từ vựng & thành ngữ thực tế (Useful Idioms & Phrases), giúp học viên bắt chuyện tự tin và nói trôi chảy.'],
+      ['Vũ Thanh Tùng', 'Giao tiếp', '', 'Cử nhân Ngôn ngữ Anh', '7.5', 'Đồng hành thực hành giao tiếp tiếng Anh công sở.'],
+    ].map(([name, specialty, photo, degree, ielts, bio], i) => ({
+      id: 'gv' + (i + 1), code: 'GV' + String(i + 1).padStart(3, '0'), name, phone: '09010000' + (i + 1) + '0', email: `gv${i + 1}@abc.edu.vn`, specialty,
+      ...(photo ? { photo } : {}), ...(degree ? { degree } : {}), ...(ielts ? { ielts } : {}), ...(bio ? { bio } : {}), status: 'Đang dạy',
+    }));
     const last = ['Nguyễn', 'Trần', 'Lê', 'Phạm', 'Hoàng', 'Vũ', 'Đặng', 'Bùi', 'Đỗ', 'Ngô'];
     const mid = ['Văn', 'Thị', 'Minh', 'Ngọc', 'Quang', 'Thu', 'Gia', 'Hải'];
     const first = ['An', 'Bình', 'Chi', 'Dũng', 'Giang', 'Hương', 'Khánh', 'Lan', 'Nam', 'Oanh', 'Phúc', 'Quỳnh', 'Sơn', 'Trang', 'Việt', 'Yến', 'Hùng', 'Mai', 'Tâm', 'Nhi'];

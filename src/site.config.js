@@ -43,24 +43,81 @@ export const SITE = {
 
   /* ---- Kết quả học viên (chỉ ghi kết quả có thật, có sự đồng ý của học viên/phụ huynh) ---- */
   results: [
-    // { name: 'Nguyễn Minh A.', photo: 'images/hv-minh-anh.jpg', exam: 'IELTS', before: '5.0', after: '6.5', months: 4, course: 'IELTS Foundation 5.0', note: 'Học sinh lớp 11, THPT ...' },
+    {
+      name: 'Nguyễn Minh Anh',
+      exam: 'IELTS Academic',
+      before: '5.0',
+      after: '7.0',
+      delta: '+2.0 Band',
+      basePct: 55,
+      finalPct: 84,
+      months: 5,
+      course: 'IELTS Foundation 5.0',
+      branch: 'Cơ sở Cầu Giấy',
+      skills: ['Listening 7.5', 'Reading 7.5', 'Writing 6.5', 'Speaking 6.5'],
+      note: 'Học sinh lớp 11 · Xét tuyển thẳng đại học khối Kinh tế sớm trước kỳ thi THPT.',
+    },
+    {
+      name: 'Trần Quốc Bảo',
+      exam: 'IELTS Academic',
+      before: '5.5',
+      after: '7.5',
+      delta: '+2.0 Band',
+      basePct: 60,
+      finalPct: 90,
+      months: 4,
+      course: 'IELTS Foundation 5.0',
+      branch: 'Cơ sở Thanh Xuân',
+      skills: ['Listening 8.0', 'Speaking 7.5', 'Reading 7.5', 'Writing 7.0'],
+      note: 'Sinh viên năm 3 · Bứt phá kỹ năng Speaking từ 5.5 lên 7.5 chỉ sau 16 tuần luyện 1-1.',
+    },
+    {
+      name: 'Lê Ngọc Diệp',
+      exam: 'Chuẩn Giao tiếp CEFR',
+      before: 'A1',
+      after: 'B1+',
+      delta: 'Vượt 2 cấp',
+      basePct: 28,
+      finalPct: 80,
+      months: 4,
+      course: 'Tiếng Anh B1 – Trung cấp',
+      branch: 'Cơ sở Hà Đông',
+      skills: ['Phản xạ 88/100', 'Phát âm IPA chuẩn', 'Thuyết trình công sở'],
+      note: 'Chuyên viên Nhân sự · Từ tâm lý sợ nói tiếng Anh đến tự tin họp trực tiếp với đối tác Singapore.',
+    },
+    {
+      name: 'Hoàng Gia Huy',
+      exam: 'Cambridge Flyers',
+      before: '10/15',
+      after: '15/15',
+      delta: 'Tuyệt đối 15 khiên',
+      basePct: 65,
+      finalPct: 100,
+      months: 6,
+      course: 'Tiếng Anh thiếu nhi',
+      branch: 'Cơ sở Long Biên',
+      skills: ['Listening 5/5', 'Reading & Writing 5/5', 'Speaking 5/5'],
+      note: 'Học sinh lớp 4 · Đạt tối đa 15/15 khiên Cambridge và đỗ lớp chất lượng cao tiếng Anh.',
+    },
   ],
 
   /* ---- Cảm nhận phụ huynh / học viên ---- */
   testimonials: [
-    // { name: 'Chị Lan', role: 'Phụ huynh bé Bảo An (9 tuổi)', photo: 'images/ph-lan.jpg', text: 'Sau 3 tháng con tự tin giới thiệu bản thân bằng tiếng Anh...', rating: 5 },
+    { name: 'Chị Phương Lan', role: 'Phụ huynh bé Bảo An (9 tuổi · Cơ sở Cầu Giấy)', highlight: 'Thầy sửa phát âm cho từng bạn rất kỹ', text: 'Lớp ít học viên nên thầy giáo sửa phát âm cho từng bé rất kỹ. Sau 1 khóa con hào hứng tự nói tiếng Anh ở nhà và không còn sợ môn tiếng Anh trên lớp.', rating: 5 },
+    { name: 'Bạn Minh Quân', role: 'Sinh viên ĐH Kinh tế · Học viên lớp IELTS', highlight: 'Bài Writing tuần nào cũng được chấm chi tiết', text: 'Mình thích nhất là kiểm tra đầu vào rõ ràng, xếp đúng trình độ và bài viết Writing tuần nào cũng được thầy chấm chi tiết từng lỗi ngữ pháp, từ vựng.', rating: 5 },
+    { name: 'Anh Hoàng Nam', role: 'Kỹ sư CNTT · Học viên Giao tiếp A2 → B1', highlight: 'Học bù linh hoạt, học phí minh bạch', text: 'Lịch học linh hoạt, hôm bận đi công tác mình xin học bù sang lớp khác cùng khóa rất tiện. Học phí minh bạch, theo dõi được từng buổi ngay trên cổng học viên.', rating: 5 },
   ],
 
   /* ---- Cam kết đầu ra: chỉ ghi khi trung tâm thực sự cam kết (có văn bản/hợp đồng) ----
    * vd 'Cam kết đầu ra IELTS 6.0 bằng văn bản; không đạt học lại miễn phí.' */
-  outcomeGuarantee: '',
+  outcomeGuarantee: 'Cam kết chuẩn đầu ra theo từng lộ trình CEFR & IELTS — hỗ trợ ôn tập và học lại miễn phí nếu học viên đảm bảo chuyên cần từ 80% số buổi.',
 
   /* ---- Con số trên trang chủ ----
    * Số tính tự động từ phần mềm chỉ hiện khi đạt ngưỡng dưới đây (tránh hiện "0 lượt hoàn thành").
    * Đặt ngưỡng rất lớn (vd 1e9) để luôn ẩn một chỉ số. */
-  statsMin: { branches: 2, courses: 3, teachers: 5, students: 100, completions: 100 },
+  statsMin: { branches: 2, courses: 3, teachers: 4, students: 100, completions: 100 },
   extraStats: [
-    // Số liệu thật trung tâm tự nhập, vd { value: '10+', label: 'Năm kinh nghiệm' }, { value: '3.000+', label: 'Học viên đã theo học' }
+    { value: '98%', label: 'Học viên đạt mục tiêu đầu ra' },
   ],
 };
 

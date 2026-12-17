@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-17T18:39:04.396Z",
+  "branches": [
+    {
+      "id": "br1",
+      "name": "ABC Cầu Giấy",
+      "address": "88 Xuân Thủy, Cầu Giấy, Hà Nội",
+      "phone": "024 3333 0001"
+    },
+    {
+      "id": "br2",
+      "name": "ABC Hà Đông",
+      "address": "15 Quang Trung, Hà Đông, Hà Nội",
+      "phone": "024 3333 0002"
+    },
+    {
+      "id": "br3",
+      "name": "ABC Thanh Xuân",
+      "address": "120 Nguyễn Trãi, Thanh Xuân, Hà Nội",
+      "phone": "024 3333 0003"
+    },
+    {
+      "id": "br4",
+      "name": "ABC Long Biên",
+      "address": "36 Nguyễn Văn Cừ, Long Biên, Hà Nội",
+      "phone": "024 3333 0004"
+    }
+  ],
+  "courses": [
+    {
+      "id": "co1",
+      "code": "KID",
+      "name": "Tiếng Anh thiếu nhi",
+      "level": 0,
+      "sessions": 24,
+      "fee": 3000000,
+      "desc": "Học qua trò chơi, bài hát và dự án nhỏ cho trẻ 6–11 tuổi."
+    },
+    {
+      "id": "co2",
+      "code": "A1",
+      "name": "Giao tiếp A1 – Mất gốc",
+      "level": 1,
+      "sessions": 24,
+      "fee": 3600000,
+      "desc": "Xây nền phát âm, từ vựng và mẫu câu giao tiếp hằng ngày."
+    },
+    {
+      "id": "co3",
+      "code": "A2",
+      "name": "Giao tiếp A2 – Sơ cấp",
+      "level": 2,
+      "sessions": 24,
+      "fee": 3900000,
+      "desc": "Nói tự tin về công việc, du lịch và đời sống."
+    },
+    {
+      "id": "co4",
+      "code": "B1",
+      "name": "Tiếng Anh B1 – Trung cấp",
+      "level": 3,
+      "sessions": 24,
+      "fee": 4500000,
+      "desc": "Phát triển bốn kỹ năng, nền tảng cho chứng chỉ quốc tế."
+    },
+    {
+      "id": "co5",
+      "code": "B2",
+      "name": "Tiếng Anh B2 – Trung cao cấp",
+      "level": 4,
+      "sessions": 24,
+      "fee": 4900000,
+      "desc": "Thảo luận, thuyết trình và viết học thuật."
+    },
+    {
+      "id": "co6",
+      "code": "IELTS",
+      "name": "IELTS Foundation 5.0",
+      "level": 4,
+      "sessions": 24,
+      "fee": 6200000,
+      "desc": "Luyện thi IELTS bài bản với giáo viên chấm chữa kỹ."
+    }
+  ],
+  "teachers": [
+    {
+      "id": "gv1",
+      "name": "Phan Thành An",
+      "specialty": "Giao tiếp & Phản xạ",
+      "photo": "images/gv-1.jpg",
+      "degree": "ThS. TESOL Quốc tế",
+      "ielts": "8.0",
+      "bio": "Chuyên luyện phản xạ hội thoại & Idioms tự nhiên, giúp học viên mất gốc bật nói tự tin ngay tại lớp."
+    },
+    {
+      "id": "gv2",
+      "name": "Trần Minh Phúc",
+      "specialty": "Luyện thi IELTS",
+      "photo": "images/gv-2.jpg",
+      "degree": "CELTA · Cử nhân Sư phạm Anh",
+      "ielts": "8.5",
+      "bio": "Chuyên gia IELTS Speaking & Writing (8.5 Speaking), sửa chi tiết tư duy lập luận và từ vựng học thuật."
+    },
+    {
+      "id": "gv3",
+      "name": "Phạm Minh Gia Anh",
+      "specialty": "Ngữ pháp & Học thuật",
+      "photo": "images/gv-3.jpg",
+      "degree": "Cử nhân Sư phạm Tiếng Anh",
+      "ielts": "8.0",
+      "bio": "Hệ thống hóa cấu trúc ngữ pháp B1–B2 bằng sơ đồ trực quan, dễ hiểu, áp dụng viết và nói chuẩn xác."
+    },
+    {
+      "id": "gv4",
+      "name": "Đồng Hữu Minh Tiến",
+      "specialty": "Cambridge & Giao tiếp",
+      "photo": "images/gv-4.jpg",
+      "degree": "Chứng chỉ Giảng dạy Cambridge",
+      "ielts": "8.0",
+      "bio": "Phong cách giảng dạy trẻ trung, thực chiến qua cụm động từ (Phrasal Verbs) và tình huống đời sống."
+    },
+    {
+      "id": "gv5",
+      "name": "Nguyễn Trung Tâm",
+      "specialty": "Từ vựng & Giao tiếp ứng dụng",
+      "photo": "images/gv-5.jpg",
+      "degree": "ThS. Phương pháp Giảng dạy TESOL",
+      "ielts": "8.0",
+      "bio": "Mở rộng vốn từ vựng & thành ngữ thực tế (Useful Idioms & Phrases), giúp học viên bắt chuyện tự tin và nói trôi chảy."
+    },
+    {
+      "id": "gv6",
+      "name": "Vũ Thanh Tùng",
+      "specialty": "Giao tiếp",
+      "photo": "",
+      "degree": "Cử nhân Ngôn ngữ Anh",
+      "ielts": "7.5",
+      "bio": "Đồng hành thực hành giao tiếp tiếng Anh công sở."
+    }
+  ],
+  "classes": [
+    {
+      "id": "cl_i5i8pav",
+      "code": "A2-HD-Q4-26-01",
+      "courseId": "co3",
+      "branchId": "br2",
+      "teacherId": "gv4",
+      "startDate": "2026-11-23",
+      "endDate": "2027-02-10",
+      "maxStudents": 20,
+      "schedule": "Thứ 2, Thứ 4 · 18:30-20:00",
+      "seats": 14
+    },
+    {
+      "id": "cl_d0p3ydz",
+      "code": "A1-CG-Q1-27-01",
+      "courseId": "co2",
+      "branchId": "br1",
+      "teacherId": "gv3",
+      "startDate": "2027-01-05",
+      "endDate": "2027-03-25",
+      "maxStudents": 20,
+      "schedule": "Thứ 3, Thứ 5 · 18:00-19:30",
+      "seats": 18
+    },
+    {
+      "id": "cl_twlq6ux",
+      "code": "B1-TX-Q1-27-01",
+      "courseId": "co4",
+      "branchId": "br3",
+      "teacherId": "gv6",
+      "startDate": "2027-01-05",
+      "endDate": "2027-03-25",
+      "maxStudents": 20,
+      "schedule": "Thứ 3, Thứ 5 · 19:00-20:30",
+      "seats": 20
+    }
+  ],
+  "stats": {
+    "branches": 4,
+    "courses": 6,
+    "teachers": 6,
+    "students": 20,
+    "completions": 0
+  }
+}
