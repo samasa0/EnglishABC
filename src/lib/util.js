@@ -15,6 +15,7 @@ export const reqDesc = (db, r) => {
   if (r.type === 'cancel') return `Hủy đăng ký lớp ${c.code}`;
   const m = by(db, 'sessions', d.missedSessionId), t = by(db, 'sessions', d.targetSessionId);
   if (!t.id && d.done) return `Vắng buổi ${m.no} (${dmy(m.date)}) → đã học bù tại cơ sở khác`;
+  if (!t.id) return `Vắng buổi ${m.no} (${dmy(m.date)}) → lịch học bù đã bị hủy`;
   return `Vắng buổi ${m.no} (${dmy(m.date)}) → học bù lớp ${by(db, 'classes', t.classId).code} ngày ${dmy(t.date)}`;
 };
 export const enLabel = (db, e) => `${by(db, 'students', e.studentId).name} – ${by(db, 'classes', e.classId).code}`;
@@ -23,7 +24,8 @@ export const enLabel = (db, e) => `${by(db, 'students', e.studentId).name} – $
 export const vnWords = (n) => {
   n = Math.round(Number(n) || 0);
   if (n === 0) return 'Không đồng';
-  const D = ['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'], UNIT = ['', ' nghìn', ' triệu', ' tỷ'];
+  const neg = n < 0; n = Math.abs(n);
+  const D = ['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'], SUB = ['', ' nghìn', ' triệu'];
   const three = (x, full) => {
     const h = Math.floor(x / 100), t = Math.floor((x % 100) / 10), u = x % 10, o = [];
     if (h > 0 || full) o.push(D[h] + ' trăm');
@@ -35,10 +37,10 @@ export const vnWords = (n) => {
   const g = []; for (let x = n; x > 0; x = Math.floor(x / 1000)) g.push(x % 1000);
   const parts = [];
   for (let i = g.length - 1; i >= 0; i--) {
-    if (!g[i]) continue;
-    parts.push(three(g[i], i < g.length - 1) + (UNIT[i] ?? ''));
+    if (g[i]) parts.push(three(g[i], i < g.length - 1) + SUB[i % 3]);
+    if (i > 0 && i % 3 === 0 && (g[i] || g[i + 1] || g[i + 2])) parts.push('tỷ'.repeat(1));
   }
-  const t = parts.join(' ').replace(/\s+/g, ' ').trim();
+  const t = (neg ? 'âm ' : '') + parts.join(' ').replace(/\s+/g, ' ').trim();
   return t.charAt(0).toUpperCase() + t.slice(1) + ' đồng';
 };
 

@@ -269,12 +269,26 @@ export function ClassEditForm({ id }) {
 
 export function FinishForm({ id }) {
   const { db, user } = useStore();
-  const c = by(db, 'classes', id), total = R.sessions(db, id).length, done = R.held(db, id);
+  const c = by(db, 'classes', id), total = R.sessions(db, id).length, done = R.held(db, id), conf = R.confirmed(db, id).length;
   return (
     <Form title={`Kết thúc lớp ${c.code}`} ok="Kết thúc lớp" confirm="Bạn có chắc chắn muốn kết thúc lớp này?" onSubmit={(fd) => { R.finishClass(db, user, id, fd.get('reason')); return 'Đã kết thúc lớp'; }}>
       <p className="mb-3">Đã học <b>{done}/{total}</b> buổi. Học viên đã xác nhận được ghi nhận <b>Hoàn thành</b>; khoản học phí còn nợ (nếu có) vẫn thu được ở trang Học phí.</p>
-      {done === 0 && <p className="mb-3 font-semibold text-red-600">Lớp chưa học buổi nào nên chưa thể kết thúc.</p>}
+      {done === 0 && <p className="mb-3 font-semibold text-red-600">{conf === 0 ? 'Lớp chưa học buổi nào và không còn học viên đang học — hãy dùng nút “Hủy lớp” để giải phóng lịch.' : 'Lớp chưa học buổi nào nên chưa thể kết thúc.'}</p>}
       {done > 0 && done < total && <Fld label="Lý do kết thúc sớm (bắt buộc)"><Area required name="reason" /></Fld>}
+    </Form>
+  );
+}
+
+export function ReassignTeacherForm({ id }) {
+  const { db, user } = useStore();
+  const c = by(db, 'classes', id), unheld = R.sessions(db, id).filter((s) => !s.held);
+  return (
+    <Form title={`Đổi giáo viên – lớp ${c.code}`} ok="Áp dụng" confirm={`Chuyển toàn bộ ${unheld.length} buổi chưa học sang giáo viên đã chọn?`}
+      onSubmit={(fd) => R.reassignTeacher(db, user, id, { teacherId: fd.get('teacherId'), assistantId: fd.get('assistantId'), reason: fd.get('reason') })}>
+      <p className="mb-3 text-slate-600">Đang còn <b>{unheld.length}</b> buổi chưa diễn ra. Hệ thống sẽ kiểm tra lịch rảnh và chống trùng lịch cho từng buổi, đồng thời cập nhật giáo viên phụ trách lớp.</p>
+      <Fld label="Giáo viên phụ trách mới"><Sel required name="teacherId" defaultValue={c.teacherId} options={db.teachers.filter((x) => x.status === 'Đang dạy').map((x) => [x.id, `${x.name} (${x.specialty})`])} /></Fld>
+      <AssistantField id={c.assistantId} />
+      <Fld label="Lý do đổi (bắt buộc)"><Area required name="reason" placeholder="Ví dụ: Giáo viên cũ nghỉ phép dài hạn / nghỉ việc" /></Fld>
     </Form>
   );
 }
@@ -427,7 +441,12 @@ export function DiscountForm({ eid }) {
 export function PlanForm({ eid }) {
   const { db, user } = useStore();
   const e = by(db, 'enrollments', eid), st = by(db, 'students', e.studentId), today = U.today();
-  const split = (n, start, gap) => { const base = Math.floor(e.fee / n / 1000) * 1000; return Array.from({ length: n }, (_, i) => ({ due: U.addDays(start, i * gap), amount: i === n - 1 ? e.fee - base * (n - 1) : base })); };
+  const split = (n, start, gap) => {
+    const k = Math.max(1, Math.min(n, e.fee || 1));
+    const rounded = Math.floor(e.fee / k / 1000) * 1000;
+    const base = rounded > 0 ? rounded : Math.floor(e.fee / k);
+    return Array.from({ length: k }, (_, i) => ({ due: U.addDays(start, i * gap), amount: i === k - 1 ? e.fee - base * (k - 1) : base }));
+  };
   const [n, setN] = useState(e.plan ? e.plan.length : 3), [start, setStart] = useState(e.plan ? e.plan[0].due : U.addDays(today, 7)), [gap, setGap] = useState(30), [rows, setRows] = useState(e.plan ? e.plan.map((x) => ({ ...x })) : split(3, U.addDays(today, 7), 30));
   const sum = rows.reduce((t, x) => t + (Number(x.amount) || 0), 0);
   const redo = () => { const k = Math.max(1, Math.min(R.PLAN_MAX, Number(n) || 1)); setRows(split(k, start, Number(gap) || 30)); };

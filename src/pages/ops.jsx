@@ -55,8 +55,8 @@ export function Finance({ id }) {
       </Head>
       <div className="no-print mb-4 flex flex-wrap items-center gap-2.5">
         {[['month', 'Tháng này'], ['last', 'Tháng trước'], ['quarter', 'Quý này'], ['year', 'Năm nay']].map(([k, l]) => <Btn key={k} sm v="ghost" onClick={() => preset(k)}>{l}</Btn>)}
-        <label className="flex items-center gap-1.5 text-sm text-[#475569]">Từ <In type="date" className="w-auto" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-        <label className="flex items-center gap-1.5 text-sm text-[#475569]">đến <In type="date" className="w-auto" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <label className="flex items-center gap-1.5 text-sm text-[#475569]">Từ <In type="date" className="w-auto" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label className="flex items-center gap-1.5 text-sm text-[#475569]">đến <In type="date" className="w-auto" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} /></label>
         {!branchOfManager(user) && <Filter value={branchId} onChange={(e) => setBranchId(e.target.value)} ph="Toàn trung tâm" options={db.branches.map((b) => [b.id, b.name])} />}
       </div>
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

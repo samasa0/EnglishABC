@@ -84,7 +84,8 @@ function AppointmentResult({ lead, appointment, onDone }) {
 function ConvertLead({ lead, onDone }) {
   const { db, user } = useStore();
   const [existing, setExisting] = useState('');
-  const samePhone = (s) => String(s.phone || '').replace(/[^0-9]/g, '') === String(lead.phone || '').replace(/[^0-9]/g, '');
+  const normTel = (v) => String(v || '').replace(/[^\d]/g, '').replace(/^84(?=\d{9,10}$)/, '0');
+  const samePhone = (s) => normTel(s.phone) === normTel(lead.phone);
   const students = db.students.filter((s) => s.status === 'Hoạt động').sort((a, b) => Number(samePhone(b)) - Number(samePhone(a)) || a.name.localeCompare(b.name, 'vi'));
   return (
     <Form title={`Liên kết hồ sơ học viên · ${lead.name}`} ok={existing ? 'Liên kết hồ sơ' : 'Tạo hồ sơ'} onDone={onDone}
@@ -189,7 +190,7 @@ export function Leads({ id }) {
         <Filter aria-label="Người phụ trách tư vấn" value={ownerId} onChange={(e) => setOwnerId(e.target.value)} ph="Mọi người phụ trách" options={staffOptions(db)} />
       </div>
       <Table head={['Khách', 'Nhu cầu', 'Khóa / Chi nhánh', 'Nguồn', 'Phụ trách', 'Trạng thái', '']} rows={rows.map((l) => <tr key={l.id}>
-        <td><b>{l.name}</b><br /><a href={`tel:${l.phone}`} className="text-[#3458c4] font-medium">{l.phone}</a> <a href={`https://zalo.me/${l.phone}`} target="_blank" rel="noopener" className="text-[13px] font-semibold text-[#5c6f91] hover:text-[#3458c4]">Zalo</a></td>
+        <td><b>{l.name}</b><br /><a href={`tel:${l.phone}`} className="text-[#3458c4] font-medium">{l.phone}</a> <a href={`https://zalo.me/${String(l.phone || '').replace(/\D/g, '')}`} target="_blank" rel="noopener" className="text-[13px] font-semibold text-[#5c6f91] hover:text-[#3458c4]">Zalo</a></td>
         <td>{l.need || '—'}</td><td>{[l.course, l.branch].filter(Boolean).join(' · ') || '—'}</td><td>{l.source || '—'}</td>
         <td>{ownerName(db, l.ownerId) || '—'}</td><td><Badge t={statusOf(l)} /></td><td><Btn v="ghost" sm onClick={() => details(l.id)}>Mở hồ sơ</Btn></td>
       </tr>)} />

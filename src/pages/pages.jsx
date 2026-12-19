@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { canPage } from '../lib/access.js';
+import { canPage, branchOfManager } from '../lib/access.js';
 import { CountUp } from '../fx.jsx';
 import { paginate, useAsk, Btn, LinkBtn, Badge, Card, Note, H3, Bar, Meter, Table, In, Sel, Filter, Form, Fld } from '../ui.jsx';
 import { useStore } from '../store.jsx';
 import { R, U, CFG } from '../lib/rules.js';
 import { by, vnd, dmy, TYPE, ROLE, reqDesc, enLabel, canViewClass, downloadXlsx, printReceipt, printResultSlips, printCertificate } from '../lib/util.js';
-import { BulkShiftForm, DiscountForm, PlanForm, CancelForm, RescheduleForm, VoidForm, RefundForm, FinishForm, NewClassForm, ClassEditForm, ClassCapacityForm, ScheduleForm, EnrollForm, PayForm, ReserveForm, TransferForm, MakeupForm, RejectForm } from '../forms.jsx';
+import { BulkShiftForm, DiscountForm, PlanForm, CancelForm, RescheduleForm, ReassignTeacherForm, ResumeForm, VoidForm, RefundForm, FinishForm, NewClassForm, ClassEditForm, ClassCapacityForm, ScheduleForm, EnrollForm, PayForm, ReserveForm, TransferForm, MakeupForm, RejectForm } from '../forms.jsx';
 import { Icon } from '../icons.jsx';
 import { GroupedBarChart, HorizontalBarChart, FunnelChart, RingGauge } from '../charts.jsx';
 
@@ -29,39 +29,83 @@ const TONE = {
   sky: ['border-l-[#2557d6]', 'text-[#1d4ed8]', 'bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]'],
   slate: ['border-l-[#64748b]', 'text-[#475569]', 'bg-[#f1f5f9] text-[#334155] border border-[#cbd5e1]'],
 };
+const TODO_GROUPS = [
+  { key: 'training', label: 'Đào tạo', keys: ['att', 'rej', 'conf', 'req', 'low', 'ready', 'abs', 'rv'] },
+  { key: 'fee', label: 'Học phí', keys: ['inst', 'debt', 'hold'] },
+  { key: 'admission', label: 'Tuyển sinh', keys: ['lead', 'appointment'] },
+];
 function TodoCard({ db, user }) {
-  const items = R.todo(db, user), [open, setOpen] = useState(null);
+  const items = R.todo(db, user), [open, setOpen] = useState(null), [group, setGroup] = useState('all');
+  const groupOf = (k) => TODO_GROUPS.find((g) => g.keys.includes(k))?.key || 'training';
+  const groups = TODO_GROUPS.map((g) => ({ ...g, items: items.filter((it) => groupOf(it.key) === g.key) })).filter((g) => g.items.length > 0);
+  const activeGroup = group !== 'all' && groups.some((g) => g.key === group) ? group : 'all';
+  const visibleGroups = activeGroup === 'all' ? groups : groups.filter((g) => g.key === activeGroup);
+  const renderCard = (it) => {
+    const [bar, iconClr, pill] = TONE[it.tone] || TONE.slate, isOpen = open === it.key;
+    return (
+      <div key={it.key} data-testid={`todo-${it.key}`} className={`rounded-none border border-[#e2e8f0] border-l-[3.5px] bg-[#f8fafc] px-4 py-3.5 transition-colors hover:bg-white hover:border-[#cbd5e1] ${bar}`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <Icon name={it.icon} size={20} className={`mt-0.5 ${iconClr}`} />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-[14.5px] font-bold text-[#0f172a]">
+                <span>{it.title}</span>
+                <span className={`inline-flex items-center rounded-none px-2 py-0.5 text-xs font-bold leading-none ${pill}`}>{it.count}</span>
+              </div>
+              <div className="mt-0.5 text-[13px] text-[#475569]">{it.sub}</div>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {it.items.length > 0 && <button type="button" onClick={() => setOpen(isOpen ? null : it.key)} className="cursor-pointer rounded-none px-2.5 py-1.5 text-[13px] font-medium text-[#475569] hover:bg-[#e2e8f0]/60 hover:text-[#0f172a]">{isOpen ? 'Thu gọn' : 'Chi tiết'}</button>}
+            <a href={it.href} className="rounded-none border border-[#cbd5e1] bg-white px-3 py-1.5 text-[13px] font-semibold text-[#0f172a] hover:border-[#2557d6] hover:text-[#2557d6]">Xử lý →</a>
+          </div>
+        </div>
+        {isOpen && <ul className="mt-3 space-y-1.5 border-t border-[#e2e8f0] pt-2.5 pl-8 text-sm">{it.items.map((x, i) => <li key={i}><a href={x.href} className="text-[#334155] hover:text-[#2557d6] hover:underline">• {x.text}</a></li>)}{it.count > it.items.length && <li className="text-[13px] text-[#64748b]">…và {it.count - it.items.length} mục khác</li>}</ul>}
+      </div>
+    );
+  };
   return (
     <section data-testid="todo-card" className="mb-6 rounded-none border border-[#d6dfec] bg-white p-5 shadow-soft">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5">
         <H3>
           <Icon name="list-check" size={20} className="text-[#2557d6]" />
           <span>Việc cần làm</span>
           {items.length > 0 && <span className="rounded-none bg-[#eff6ff] px-2.5 py-0.5 text-xs font-bold text-[#1d4ed8] border border-[#bfdbfe]">{items.length}</span>}
         </H3>
-        <span className="text-[13px] font-medium text-[#64748b]">{dmy(U.today())}</span>
+        <div className="flex flex-wrap items-center gap-3">
+          {groups.length > 1 && (
+            <div className="inline-flex rounded-none border border-[#cbd5e1] bg-white p-0.5 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <button type="button" onClick={() => setGroup('all')} className={`cursor-pointer rounded-none px-3 py-1 whitespace-nowrap ${activeGroup === 'all' ? 'bg-[#2557d6] text-white font-semibold' : 'font-medium text-[#475569] hover:text-[#0f172a]'}`}>
+                Tất cả ({items.length})
+              </button>
+              {groups.map((g) => (
+                <button key={g.key} type="button" onClick={() => setGroup(g.key)} className={`cursor-pointer rounded-none px-3 py-1 whitespace-nowrap ${activeGroup === g.key ? 'bg-[#2557d6] text-white font-semibold' : 'font-medium text-[#475569] hover:text-[#0f172a]'}`}>
+                  {g.label} ({g.items.length})
+                </button>
+              ))}
+            </div>
+          )}
+          <span className="text-[13px] font-medium text-[#64748b]">{dmy(U.today())}</span>
+        </div>
       </div>
       {!items.length ? <div className="rounded-none border border-[#a7f3d0] bg-[#ecfdf5] px-4 py-3.5 text-sm font-semibold text-[#047857] flex items-center gap-2"><Icon name="circle-check" size={18} /> Không còn việc tồn đọng.</div> :
-        <div className="grid gap-3 md:grid-cols-2">{items.map((it) => { const [bar, iconClr, pill] = TONE[it.tone] || TONE.slate, isOpen = open === it.key; return (
-          <div key={it.key} data-testid={`todo-${it.key}`} className={`rounded-none border border-[#e2e8f0] border-l-[3.5px] bg-[#f8fafc] px-4 py-3.5 transition-colors hover:bg-white hover:border-[#cbd5e1] ${bar}`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex min-w-0 flex-1 items-start gap-3">
-                <Icon name={it.icon} size={20} className={`mt-0.5 ${iconClr}`} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2 text-[14.5px] font-bold text-[#0f172a]">
-                    <span>{it.title}</span>
-                    <span className={`inline-flex items-center rounded-none px-2 py-0.5 text-xs font-bold leading-none ${pill}`}>{it.count}</span>
+        groups.length <= 1 ? (
+          <div className="grid gap-3 md:grid-cols-2">{items.map(renderCard)}</div>
+        ) : (
+          <div className="space-y-4">
+            {visibleGroups.map((g) => (
+              <div key={g.key}>
+                {activeGroup === 'all' && (
+                  <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#64748b]">
+                    <span>{g.label}</span>
+                    <span className="rounded-none bg-[#f1f5f9] px-1.5 py-0.5 text-[11px] font-bold text-[#475569]">{g.items.length}</span>
                   </div>
-                  <div className="mt-0.5 text-[13px] text-[#475569]">{it.sub}</div>
-                </div>
+                )}
+                <div className="grid gap-3 md:grid-cols-2">{g.items.map(renderCard)}</div>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {it.items.length > 0 && <button type="button" onClick={() => setOpen(isOpen ? null : it.key)} className="cursor-pointer rounded-none px-2.5 py-1.5 text-[13px] font-medium text-[#475569] hover:bg-[#e2e8f0]/60 hover:text-[#0f172a]">{isOpen ? 'Thu gọn' : 'Chi tiết'}</button>}
-                <a href={it.href} className="rounded-none border border-[#cbd5e1] bg-white px-3 py-1.5 text-[13px] font-semibold text-[#0f172a] hover:border-[#2557d6] hover:text-[#2557d6]">Xử lý →</a>
-              </div>
-            </div>
-            {isOpen && <ul className="mt-3 space-y-1.5 border-t border-[#e2e8f0] pt-2.5 pl-8 text-sm">{it.items.map((x, i) => <li key={i}><a href={x.href} className="text-[#334155] hover:text-[#2557d6] hover:underline">• {x.text}</a></li>)}{it.count > it.items.length && <li className="text-[13px] text-[#64748b]">…và {it.count - it.items.length} mục khác</li>}</ul>}
-          </div>); })}</div>}
+            ))}
+          </div>
+        )}
     </section>
   );
 }
@@ -94,7 +138,7 @@ export function Dashboard() {
           </div>
         </div>
 
-        <TodoCard db={db} user={user} />
+        {!R.readOnly(user) && <TodoCard db={db} user={user} />}
         <div className="mb-4 flex items-center justify-between">
           <H3><Icon name="chalkboard-user" className="text-[#5c6f91]" /> Các buổi dạy sắp tới</H3>
           <LinkBtn v="ghost" sm href="#/app/timetable">Xem toàn bộ lịch dạy →</LinkBtn>
@@ -144,7 +188,7 @@ export function Dashboard() {
       <div className="fintora-banner rounded-none p-6 md:px-7 md:py-6 text-[#0f172a] shadow-soft mb-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-[13px] font-semibold text-[#64748b] mb-1">{ROLE[user.role]} · {dmy(today)}</p>
+            <p className="text-[13px] font-semibold text-[#64748b] mb-1">{branchOfManager(user) ? 'Quản lý cơ sở' : ROLE[user.role]} · {dmy(today)}</p>
             <h1 className="text-2xl md:text-[1.75rem] font-bold tracking-tight text-[#0f172a]">
               Xin chào, {user.name}
             </h1>
@@ -204,7 +248,7 @@ export function Dashboard() {
         ))}
       </div>
 
-      <TodoCard db={db} user={user} />
+      {!R.readOnly(user) && <TodoCard db={db} user={user} />}
 
       {/* Main Operational Panels */}
       {(showClasses || showTimetable) && <div className="grid grid-cols-[minmax(0,1fr)] gap-6 mb-8">
@@ -307,6 +351,8 @@ export function ClassDetail({ id }) {
   if (!c.id) return <><Head title="Không tìm thấy lớp" /><LinkBtn v="ghost" href="#/app/classes">← Danh sách lớp</LinkBtn></>;
   const co = by(db, 'courses', c.courseId), ss = R.sessions(db, id), ens = db.enrollments.filter((e) => e.classId === id), conf = R.confirmed(db, id).length;
   const k = R.can(user, 'klass'), en = R.can(user, 'enroll'), open = ['Mở đăng ký', 'Đang học'].includes(c.status), pre = ['Nháp', 'Mở đăng ký'].includes(c.status);
+  const canCancel = pre || (c.status === 'Đang học' && R.held(db, id) === 0 && conf === 0);
+  const hasUnheld = ss.some((s) => !s.held);
   const KV = ({ l, children }) => <><dt className="text-slate-400 font-medium">{l}</dt><dd className="font-semibold text-slate-800">{children}</dd></>;
   return (
     <>
@@ -314,12 +360,13 @@ export function ClassDetail({ id }) {
         <LinkBtn v="ghost" href="#/app/classes">← Danh sách</LinkBtn>
         {en && open && <Btn onClick={() => openModal(<EnrollForm cid={id} />)}>+ Đăng ký học viên</Btn>}
         {k && pre && <Btn v="ghost" onClick={() => openModal(<ScheduleForm id={id} />)}>{ss.length ? 'Sửa lịch' : 'Xếp lịch'}</Btn>}
+        {k && c.status === 'Đang học' && hasUnheld && <Btn v="ghost" onClick={() => openModal(<ReassignTeacherForm id={id} />)}>Đổi giáo viên</Btn>}
         {k && c.status === 'Nháp' && <Btn onClick={() => ask({ title: 'Mở đăng ký cho lớp này?', message: 'Sau khi mở, nhân viên ghi danh có thể đăng ký học viên vào lớp.', ok: 'Mở đăng ký', onConfirm: () => act(() => R.openRegistration(db, user, id), 'Lớp đã mở đăng ký') })}>Mở đăng ký</Btn>}
         {k && c.status === 'Mở đăng ký' && <Btn v="ok" onClick={() => ask({ title: 'Xác nhận mở lớp?', message: 'Lớp sẽ chuyển sang “Đang học”. Hệ thống kiểm tra lại sĩ số tối thiểu và lịch học.', ok: 'Xác nhận mở lớp', onConfirm: () => act(() => { R.confirmOpen(db, user, id); }, 'Lớp đã được xác nhận mở – bắt đầu đào tạo', true) })}>Xác nhận mở lớp</Btn>}
         {k && c.status === 'Đang học' && <Btn v="warn" onClick={() => openModal(<FinishForm id={id} />)}>Kết thúc lớp</Btn>}
         {k && c.status === 'Nháp' && <Btn v="ghost" onClick={() => openModal(<ClassEditForm id={id} />)}><Icon name="pen-to-square" className="mr-1" /> Sửa thông tin</Btn>}
         {k && ['Nháp', 'Đã hủy'].includes(c.status) && <Btn v="bad" onClick={() => ask({ title: 'Bạn có chắc chắn muốn xóa lớp?', message: `Lớp ${c.code} sẽ bị xóa vĩnh viễn cùng lịch học. Chỉ xóa được lớp chưa có dữ liệu đăng ký.`, ok: 'Xóa lớp', danger: true, onConfirm: () => { if (act(() => R.deleteClass(db, user, id))) location.hash = '#/app/classes'; } })}><Icon name="trash-can" className="mr-1" /> Xóa lớp</Btn>}
-        {k && pre && <Btn v="bad" onClick={() => ask({ title: 'Bạn có chắc chắn muốn hủy lớp?', message: `Lớp ${c.code} sẽ bị hủy, lịch học bị xóa và học phí đã đóng chuyển vào số dư của từng học viên.`, ok: 'Hủy lớp', danger: true, onConfirm: () => act(() => R.cancelClass(db, user, id), 'Đã hủy lớp') })}>Hủy lớp</Btn>}
+        {k && canCancel && <Btn v="bad" onClick={() => ask({ title: 'Bạn có chắc chắn muốn hủy lớp?', message: `Lớp ${c.code} sẽ bị hủy, lịch học bị xóa và học phí đã đóng chuyển vào số dư của từng học viên.`, ok: 'Hủy lớp', danger: true, onConfirm: () => act(() => R.cancelClass(db, user, id), 'Đã hủy lớp') })}>Hủy lớp</Btn>}
       </Head>
       <div className="mb-6 grid gap-4 md:grid-cols-2">
         <Card><dl className="grid grid-cols-[140px_1fr] gap-2 text-sm">
@@ -353,7 +400,7 @@ export function ClassDetail({ id }) {
         return <tr key={e.id}><td><Stu id={e.studentId} /></td><td><Badge t={e.status} /></td><td className="text-right font-medium text-[#132347]">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) ? <div className="text-[13px] text-[#64748b]">Phí các buổi đã học</div> : e.discount && <div className="text-[13px] text-[#5c6f91]" title={e.discount.reason}>giảm {vnd(e.discount.amount)}</div>}</td><td className="text-right font-medium text-[#132347]">{vnd(R.paid(db, e.id))}</td><td className={`text-right font-semibold ${debtAmt > 0 ? 'text-[#b42c43]' : 'text-[#64748b]'}`}>{vnd(debtAmt)}</td><td><div className="flex flex-wrap justify-end gap-1.5">{R.can(user, 'pay') && collectible && debtAmt > 0 && <Btn sm onClick={() => openModal(<PayForm eid={e.id} />)}>Thu phí</Btn>}{R.can(user, 'discount') && live && (debtAmt > 0 || e.discount) && <Btn sm v="ghost" onClick={() => openModal(<DiscountForm eid={e.id} />)}>Giảm giá</Btn>}</div></td></tr>;
       })} />
       <H3>Các buổi học ({ss.length})</H3>
-      <Table head={['Buổi', 'Ngày', 'Thứ', 'Giờ', 'Phòng', 'Giáo viên', 'Trợ giảng', 'Trạng thái', '']} rows={ss.map((s) => <tr key={s.id}><td className="font-semibold text-[#52627e]">{s.no}</td><td>{dmy(s.date)}</td><td>{U.DOW[U.dow(s.date)]}</td><td><span className="font-medium text-[#132347]">{s.start}-{s.end}</span></td><td>{by(db, 'rooms', s.roomId).name}</td><td>{by(db, 'teachers', s.teacherId).name}</td><td>{R.by(db, 'assistants', s.assistantId)?.name || '—'}</td><td><div className="flex flex-wrap gap-1">{s.held ? <Badge t="Đã học" /> : c.status === 'Kết thúc' ? <Badge t="Không tổ chức" c="gray" /> : s.date < U.today() ? <Badge t="Chưa điểm danh" c="red" /> : <Badge t="Sắp tới" />}{s.history && s.history.length > 0 && <span title={`Đổi lần cuối: ${s.history[s.history.length - 1].reason}`}><Badge t="Đã đổi" c="amber" /></span>}</div></td><td>{k && !s.held && ['Mở đăng ký', 'Đang học'].includes(c.status) && <Btn v="ghost" sm onClick={() => openModal(<RescheduleForm sid={s.id} />)}>Đổi buổi</Btn>}</td></tr>)} />
+      <Table head={['Buổi', 'Ngày', 'Thứ', 'Giờ', 'Phòng', 'Giáo viên', 'Trợ giảng', 'Trạng thái', '']} rows={ss.map((s) => <tr key={s.id}><td className="font-semibold text-[#52627e]">{s.no}</td><td>{dmy(s.date)}</td><td>{U.DOW[U.dow(s.date)]}</td><td><span className="font-medium text-[#132347]">{s.start}-{s.end}</span></td><td>{by(db, 'rooms', s.roomId).name}</td><td>{by(db, 'teachers', s.teacherId).name}</td><td>{R.by(db, 'assistants', s.assistantId)?.name || '—'}</td><td><div className="flex flex-wrap gap-1">{s.held ? <Badge t="Đã học" /> : c.status === 'Kết thúc' ? <Badge t="Không tổ chức" c="gray" /> : c.status === 'Đang học' && s.date < U.today() ? <Badge t="Chưa điểm danh" c="red" /> : s.date < U.today() ? <Badge t="Quá ngày dự kiến" c="amber" /> : <Badge t="Sắp tới" />}{s.history && s.history.length > 0 && <span title={`Đổi lần cuối: ${s.history[s.history.length - 1].reason}`}><Badge t="Đã đổi" c="amber" /></span>}</div></td><td>{k && !s.held && ['Mở đăng ký', 'Đang học'].includes(c.status) && <Btn v="ghost" sm onClick={() => openModal(<RescheduleForm sid={s.id} />)}>Đổi buổi</Btn>}</td></tr>)} />
     </>
   );
 }
@@ -412,8 +459,8 @@ export function Payments() {
       <H3>Danh sách phiếu thu</H3>
       <div className="mb-4 flex flex-wrap items-center gap-2.5">
         <In className="max-w-xs" placeholder="Tìm số phiếu / học viên…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
-        <label className="flex items-center gap-1.5 text-sm text-slate-500">Từ <In type="date" className="w-auto" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} /></label>
-        <label className="flex items-center gap-1.5 text-sm text-slate-500">đến <In type="date" className="w-auto" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} /></label>
+        <label className="flex items-center gap-1.5 text-sm text-slate-500">Từ <In type="date" className="w-auto" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); setPage(1); }} /></label>
+        <label className="flex items-center gap-1.5 text-sm text-slate-500">đến <In type="date" className="w-auto" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); setPage(1); }} /></label>
         <label className="flex items-center gap-1.5 text-sm text-slate-500"><input type="checkbox" checked={showVoid} onChange={(e) => setShowVoid(e.target.checked)} /> Hiện phiếu đã hủy</label>
       </div>
       <Table head={['Số phiếu', 'Ngày', 'Học viên', 'Lớp', 'Hình thức', 'Số tiền', 'Người thu', '']} right={[5]} rows={rows.map((p) => (
@@ -443,7 +490,10 @@ export function Requests() {
           <td>{can && r.status === 'Chờ duyệt' && <div className="flex gap-1.5"><Btn v="ok" sm onClick={() => ask({ title: 'Duyệt yêu cầu này?', message: `${TYPE[r.type]}: ${reqDesc(db, r)}. Hệ thống sẽ áp dụng thay đổi ngay sau khi duyệt.`, ok: 'Duyệt', onConfirm: () => act(() => R.approve(db, user, r.id).result, 'Đã duyệt', true) })}>Duyệt</Btn><Btn v="bad" sm onClick={() => openModal(<RejectForm id={r.id} />)}>Từ chối</Btn></div>}</td></tr>
       ))} />
       <H3>Phiếu bảo lưu hiện có</H3>
-      <Table head={['Học viên', 'Lớp đã bảo lưu', 'Học phí giữ lại', 'Hạn bảo lưu', 'Trạng thái']} rows={db.reservations.map((v) => <tr key={v.id}><td><Stu id={v.studentId} /></td><td>{by(db, 'classes', by(db, 'enrollments', v.enrollmentId).classId).code}</td><td className="font-semibold text-[#132347]">{vnd(v.credit)}</td><td>{dmy(v.expires)}</td><td><Badge t={R.rvStatus(v)} /></td></tr>)} />
+      <Table head={['Học viên', 'Lớp đã bảo lưu', 'Học phí giữ lại', 'Hạn bảo lưu', 'Trạng thái', '']} rows={db.reservations.map((v) => {
+        const st = R.rvStatus(v);
+        return <tr key={v.id}><td><Stu id={v.studentId} /></td><td>{by(db, 'classes', by(db, 'enrollments', v.enrollmentId).classId).code}</td><td className="font-semibold text-[#132347]">{vnd(v.credit)}</td><td>{dmy(v.expires)}</td><td><Badge t={st} /></td><td>{st === 'Đang bảo lưu' && R.can(user, 'enroll') && <Btn sm onClick={() => openModal(<ResumeForm rvId={v.id} />)}>Học lại</Btn>}</td></tr>;
+      })} />
     </>
   );
 }
@@ -1039,7 +1089,7 @@ export function AuditPage() {
   const [q, setQ] = useState(''), [page, setPage] = useState(1);
   const list = (db.audit || []).slice().reverse().filter((a) => !q || `${a.by} ${a.action} ${a.summary.join(' ')}`.toLowerCase().includes(q.toLowerCase()));
   const { rows, pager } = paginate(list, page, setPage, 12);
-  const COL = { students: 'Học viên', classes: 'Lớp', sessions: 'Buổi học', enrollments: 'Đăng ký', payments: 'Phiếu thu', requests: 'Yêu cầu', users: 'Tài khoản', rooms: 'Phòng', courses: 'Khóa học', terms: 'Đợt', teachers: 'Giáo viên', assistants: 'Trợ giảng', branches: 'Chi nhánh', attendance: 'Điểm danh', reservations: 'Bảo lưu', leads: 'Tư vấn', ledger: 'Sổ số dư' };
+  const COL = { students: 'Học viên', classes: 'Lớp', sessions: 'Buổi học', enrollments: 'Đăng ký', payments: 'Phiếu thu', requests: 'Yêu cầu', users: 'Tài khoản', rooms: 'Phòng', courses: 'Khóa học', terms: 'Đợt', teachers: 'Giáo viên', assistants: 'Trợ giảng', branches: 'Chi nhánh', attendance: 'Điểm danh', reservations: 'Bảo lưu', leads: 'Tư vấn', ledger: 'Sổ số dư', expenses: 'Khoản chi', remindLog: 'Nhắc học viên' };
   return (
     <>
       <Head title="Nhật ký thao tác hệ thống" />

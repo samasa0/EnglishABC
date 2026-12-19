@@ -543,7 +543,7 @@ const FAQ_LIST = (cfg) => [
   ],
 ];
 
-export function Landing({ data, user, studentUser, onRegister, saveLocal, internal }) {
+export function Landing({ data, user, onRegister, saveLocal, internal }) {
   const [menu, setMenu] = useState(false);
   const [selection, setSelection] = useState({ key: 0 });
   const [mapBranch, setMapBranch] = useState('');

@@ -28,6 +28,7 @@ function relations(db) {
 }
 
 const normalizedPhone = (value) => String(value || '').replace(/[^\d]/g, '').replace(/^84(?=\d{9,10}$)/, '0');
+const normalizedName = (value) => String(value || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('vi');
 const maxStudentSeq = (db) => (db.students || []).reduce((m, s) => {
   const g = /^HV(\d+)$/i.exec(s.code || '');
   return g ? Math.max(m, +g[1]) : m;
@@ -254,11 +255,9 @@ function checkBranchConflicts(before, next, changes) {
     if (code && next.students.some((x) => x.id !== id && String(x.code || '').trim().toLowerCase() === code)) {
       fail('Mã học viên này đã tồn tại ở một cơ sở khác. Hãy để trống để hệ thống tự cấp mã hoặc dùng mã khác.');
     }
-    if (!oldStudents.has(id)) {
-      const phone = normalizedPhone(st.phone), name = String(st.name || '').trim().toLowerCase();
-      if (phone && name && before.students.some((x) => normalizedPhone(x.phone) === phone && String(x.name || '').trim().toLowerCase() === name)) {
-        fail('Học viên cùng họ tên và số điện thoại đã có hồ sơ ở cơ sở khác. Vui lòng nhờ quản lý toàn hệ thống liên kết hồ sơ.');
-      }
+    const phone = normalizedPhone(st.phone), name = normalizedName(st.name);
+    if (phone && name && next.students.some((x) => x.id !== id && normalizedPhone(x.phone) === phone && normalizedName(x.name) === name)) {
+      fail('Học viên cùng họ tên và số điện thoại đã có hồ sơ ở cơ sở khác. Vui lòng nhờ quản lý toàn hệ thống liên kết hồ sơ.');
     }
   }
   const { requestBranches } = relations(before);

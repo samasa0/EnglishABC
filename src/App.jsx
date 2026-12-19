@@ -10,7 +10,7 @@ import { branchOfManager, isSystemManager, menuFor } from './lib/access.js';
 import { ROLE } from './lib/util.js';
 import { ChangePasswordForm, BackupCenter } from './forms.jsx';
 import { useAsk } from './ui.jsx';
-import { AmbientAura, ScrollProgress } from './fx.jsx';
+import { AmbientAura } from './fx.jsx';
 import { Icon } from './icons.jsx';
 
 const MENU = {
@@ -63,7 +63,6 @@ function Shell({ page = 'dashboard', arg }) {
   return (
     <div className="min-h-screen md:grid md:grid-cols-[260px_1fr] relative">
       <AmbientAura />
-      <ScrollProgress />
       <div className="no-print sticky top-0 z-40 flex items-center justify-between border-b border-[#e2eaf6] bg-white px-4 py-3 text-[#132347] md:hidden">
         <a href="#/app/dashboard" className="flex items-center gap-2.5 font-extrabold no-underline"><span className="abc-logo !size-9 !text-base">A</span>ABC English</a>
         <button type="button" aria-label="Mở menu" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)} className="grid size-9 cursor-pointer place-items-center rounded-none border border-[#dce4f2] bg-[#f5f8ff] text-lg text-[#132347] hover:bg-[#e8f0ff]"><Icon name={navOpen ? 'xmark' : 'bars'} /></button>

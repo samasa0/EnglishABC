@@ -65,20 +65,80 @@ const Seed = {
 
   build() {
     const db = Seed.minimal(), S = Seed.SYS, [t0, t1] = [db.terms[0], db.terms[1]], today = U.today();
+    R.migrate(db);
     let start0 = U.monday(U.addDays(today, -21)); if (start0 < t0.start) start0 = t0.start;
-    const sched = (wd, st, en, room, teacher, startDate) => ({ weekdays: wd, start: st, end: en, roomId: room, teacherId: teacher, startDate });
+    const sched = (wd, st, en, room, teacher, startDate, assistantId = '') => ({ weekdays: wd, start: st, end: en, roomId: room, teacherId: teacher, startDate, ...(assistantId ? { assistantId } : {}) });
 
-    // 1) A1 – Cầu Giấy: đủ sĩ số, đang học
-    const c1 = Seed.klass(db, { course: 'co2', branch: 'br1', term: t0.id, sched: sched([2, 4], '18:00', '19:30', 'br1r1', 'gv1', start0) });
+    // Thang điểm thi chuẩn cho từng khóa học (IELTS thang 9, các khóa khác thang 100)
+    db.courses.forEach((co) => { co.examMax = co.id === 'co6' ? 9 : 100; });
+
+    // Mức lương giáo viên (theo giờ / theo ca – tương đương 500.000 – 800.000 đ/buổi)
+    const teacherRates = [
+      ['gv1', 'hour', 400000],    // 400k/giờ -> buổi 1,5h = 600k
+      ['gv2', 'session', 800000], // 800k/ca (IELTS)
+      ['gv3', 'hour', 450000],    // 450k/giờ -> buổi 1,5h = 675k
+      ['gv4', 'session', 600000], // 600k/ca
+      ['gv5', 'hour', 500000],    // 500k/giờ -> buổi 1,5h = 750k
+      ['gv6', 'session', 500000], // 500k/ca
+    ];
+    for (const [id, unit, rate] of teacherRates) R.saveStaffTerms(db, S, 'teachers', id, { availability: [], unit, rate });
+
+    // Danh sách trợ giảng & mức thù lao (150.000 – 200.000 đ/buổi 1,5h)
+    [
+      ['Đỗ Minh Hằng', '0902000010', 'tg1@abc.edu.vn', 'session', 200000],
+      ['Lê Quốc Bảo', '0902000020', 'tg2@abc.edu.vn', 'hour', 100000],
+      ['Nguyễn Thảo Linh', '0902000030', 'tg3@abc.edu.vn', 'session', 150000],
+    ].forEach(([name, phone, email, unit, rate]) => {
+      R.saveMaster(db, S, 'assistants', null, { name, phone, email, status: 'Đang dạy' });
+      const tg = db.assistants.at(-1);
+      R.saveStaffTerms(db, S, 'assistants', tg.id, { availability: [], unit, rate });
+    });
+    const [tg1, tg2, tg3] = db.assistants;
+
+    // Thông tin phụ huynh mẫu cho một số học viên (để minh họa nhắc phụ huynh qua Zalo/SMS)
+    [
+      ['hv1', 'Nguyễn Văn Hùng', '0913100101'],
+      ['hv2', 'Trần Thị Mai', '0913100102'],
+      ['hv3', 'Lê Minh Tuấn', '0913100103'],
+      ['hv4', 'Phạm Ngọc Lan', '0913100104'],
+      ['hv5', 'Hoàng Quang Hải', '0913100105'],
+      ['hv6', 'Vũ Thu Trang', '0913100106'],
+    ].forEach(([sid, parentName, parentPhone]) => {
+      const st = R.by(db, 'students', sid);
+      if (st) Object.assign(st, { parentName, parentPhone });
+    });
+
+    // 1) A1 – Cầu Giấy: đủ sĩ số, đang học (có trợ giảng, điểm BTVN, chấm công & thù lao)
+    const c1 = Seed.klass(db, { course: 'co2', branch: 'br1', term: t0.id, sched: sched([2, 4], '18:00', '19:30', 'br1r1', 'gv1', start0, tg1.id) });
     for (let i = 0; i < 11; i++) {
       const e = R.enroll(db, S, 'hv' + (i + 1), c1.id), pct = i < 9 ? 1 : i === 9 ? 0.5 : 0;
       if (pct) R.addPayment(db, { ...S, role: 'accountant' }, e.id, { amount: e.fee * pct, method: i % 2 ? 'Chuyển khoản' : 'Tiền mặt' });
     }
     R.confirmOpen(db, S, c1.id);
-    R.sessions(db, c1.id).filter((s) => s.date < today).forEach((s, k) => {
+    const c1Past = R.sessions(db, c1.id).filter((s) => s.date < today);
+    const c1Conf = R.confirmed(db, c1.id);
+    c1Past.forEach((s, k) => {
       s.held = true;
-      R.confirmed(db, c1.id).forEach((e, i) => db.attendance.push({ id: U.id('at'), sessionId: s.id, enrollmentId: e.id, studentId: e.studentId, status: (i + k) % 6 === 0 ? 'Vắng' : 'Có mặt' }));
+      s.assistantPresent = true;
+      c1Conf.forEach((e, i) => {
+        const absent = (i + k) % 6 === 0;
+        const late = !absent && (i + k) % 7 === 0;
+        const status = absent ? 'Vắng' : late ? 'Đi muộn' : 'Có mặt';
+        const hw = absent ? undefined : Math.round((6.5 + ((i * 3 + k * 2) % 7) * 0.5) * 10) / 10;
+        db.attendance.push({ id: U.id('at'), sessionId: s.id, enrollmentId: e.id, studentId: e.studentId, status, ...(hw !== undefined ? { hw } : {}) });
+      });
     });
+    // Xác nhận chấm công các buổi trước buổi gần nhất (giữ 1 buổi chờ duyệt để minh họa trang Chấm công)
+    if (c1Past.length > 1) R.confirmSessions(db, S, c1Past.slice(0, -1).map((s) => s.id), 'Đã xác nhận');
+    else if (c1Past.length === 1) R.confirmSessions(db, S, [c1Past[0].id], 'Đã xác nhận');
+
+    // Điểm đầu vào mẫu + nhận xét giáo viên cho lớp c1
+    c1Conf.forEach((e, i) => {
+      e.entryScore = 48 + (i % 5) * 6;
+      e.entrySkills = { listening: 45 + (i % 5) * 5, speaking: 42 + (i % 4) * 6, reading: 50 + (i % 5) * 5, writing: 46 + (i % 4) * 5 };
+    });
+    if (c1Conf[0]) c1Conf[0].remark = { text: 'Phát âm tiến bộ rõ, tích cực tham gia luyện hội thoại trên lớp.', by: db.teachers[0].name, at: today };
+    if (c1Conf[1]) c1Conf[1].remark = { text: 'Làm bài tập về nhà đầy đủ, cần tăng cường phản xạ nghe.', by: db.teachers[0].name, at: today };
 
     const back = (c) => db.enrollments.filter((e) => e.classId === c.id).forEach((e) => {
       e.createdAt = U.addDays(c.startDate, -7);
@@ -87,17 +147,37 @@ const Seed = {
       delete e.joinedAfterHeld;
     }); // dữ liệu mẫu đã xác nhận trước các buổi học trong quá khứ
     back(c1);
+    // Kế hoạch chia 2 đợt cho học viên còn nợ 50% (hv10) ở lớp c1
+    const eDebt = db.enrollments.find((e) => e.classId === c1.id && e.studentId === 'hv10');
+    if (eDebt) R.setPlan(db, { ...S, role: 'accountant' }, eDebt.id, [{ due: U.addDays(today, -10), amount: eDebt.fee / 2 }, { due: U.addDays(today, 2), amount: eDebt.fee / 2 }]);
 
     // 2) A2 – Hà Đông: chưa đủ sĩ số tối thiểu (để minh họa luật mở lớp)
-    const c2 = Seed.klass(db, { course: 'co3', branch: 'br2', term: t0.id, sched: sched([1, 3], '18:30', '20:00', 'br2r1', 'gv4', start0) });
+    const c2 = Seed.klass(db, { course: 'co3', branch: 'br2', term: t0.id, sched: sched([1, 3], '18:30', '20:00', 'br2r1', 'gv4', start0, tg3.id) });
     for (let i = 11; i < 17; i++) { const e = R.enroll(db, S, 'hv' + (i + 1), c2.id); R.addPayment(db, S, e.id, { amount: e.fee, method: 'Chuyển khoản' }); }
     back(c2);
 
-    // 3) IELTS – Cầu Giấy: đang học (cuối tuần, cùng giáo viên khác)
-    const c3 = Seed.klass(db, { course: 'co6', branch: 'br1', term: t0.id, sched: sched([6], '08:00', '11:00', 'br1r2', 'gv2', start0) });
+    // 3) IELTS – Cầu Giấy: đang học (cuối tuần, giáo viên IELTS & trợ giảng)
+    const c3 = Seed.klass(db, { course: 'co6', branch: 'br1', term: t0.id, sched: sched([6], '08:00', '11:00', 'br1r2', 'gv2', start0, tg2.id) });
     for (let i = 0; i < 10; i++) { const e = R.enroll(db, S, 'hv' + (i + 11), c3.id); R.addPayment(db, S, e.id, { amount: e.fee, method: 'Chuyển khoản' }); }
     back(c3);
     R.confirmOpen(db, S, c3.id);
+    const c3Past = R.sessions(db, c3.id).filter((s) => s.date < today);
+    const c3Conf = R.confirmed(db, c3.id);
+    c3Past.forEach((s, k) => {
+      s.held = true;
+      s.assistantPresent = true;
+      c3Conf.forEach((e, i) => {
+        const absent = (i + k) % 8 === 0;
+        const status = absent ? 'Vắng' : 'Có mặt';
+        const hw = absent ? undefined : Math.round((7 + ((i + k) % 6) * 0.5) * 10) / 10;
+        db.attendance.push({ id: U.id('at'), sessionId: s.id, enrollmentId: e.id, studentId: e.studentId, status, ...(hw !== undefined ? { hw } : {}) });
+      });
+    });
+    if (c3Past.length) R.confirmSessions(db, S, c3Past.map((s) => s.id), 'Đã xác nhận');
+    c3Conf.forEach((e, i) => {
+      e.entryScore = 4 + (i % 3) * 0.5;
+      e.entrySkills = { listening: 4.5 + (i % 3) * 0.5, speaking: 4 + (i % 3) * 0.5, reading: 4.5 + (i % 2) * 0.5, writing: 4 + (i % 2) * 0.5 };
+    });
 
     // 4) Lớp ở đợt kế tiếp (mở đăng ký) + 1 lớp nháp
     // Lớp đợt sau dùng phòng/giáo viên khác lớp đợt này: lớp đợt này có thể kéo dài sang quý kế tiếp tùy ngày hiện tại
@@ -111,9 +191,21 @@ const Seed = {
     try { R.createRequest(db, { ...S, role: 'enroll', name: 'Lê Thảo Vy' }, 'transfer', { enrollmentId: en('hv3', c1.id).id, toClassId: c4.id }, 'Học viên đi công tác trong đợt này, xin chuyển sang đợt sau.'); } catch (e) { /* bỏ qua */ }
     try { R.createRequest(db, { ...S, role: 'enroll', name: 'Lê Thảo Vy' }, 'reserve', { enrollmentId: en('hv4', c1.id).id }, 'Học viên ốm, bác sĩ yêu cầu nghỉ dài ngày.'); } catch (e) { /* bỏ qua */ }
 
+    // 6) Khoản chi vận hành mẫu trong tháng hiện tại (cho báo cáo Thu chi & Lãi/Lỗ)
+    const mStart = today.slice(0, 7) + '-01';
+    [
+      [mStart, 'Thuê mặt bằng', 18000000, 'br1', 'Tiền thuê mặt bằng cơ sở Cầu Giấy'],
+      [mStart, 'Thuê mặt bằng', 14000000, 'br2', 'Tiền thuê mặt bằng cơ sở Hà Đông'],
+      [today, 'Điện, nước, internet', 3200000, 'br1', 'Chi phí điện, nước và internet tháng này'],
+      [today, 'Marketing, quảng cáo', 6500000, '', 'Chạy quảng cáo tuyển sinh khóa mới'],
+      [today, 'Tài liệu, giáo trình', 2800000, 'br1', 'In giáo trình Giao tiếp A1 & IELTS'],
+    ].forEach(([date, category, amount, branchId, note]) => R.addExpense(db, { ...S, role: 'accountant', name: 'Phan Kim Ngân' }, { date, category, amount, branchId, note }));
+
+    // 7) Khách tư vấn mẫu (đủ cơ sở, nguồn, nhu cầu cho báo cáo phễu tuyển sinh)
     db.leads.push(
-      { id: U.id('ld'), name: 'Trần Hoài Phương', phone: '0988111222', course: 'IELTS Foundation 5.0', note: 'Muốn học buổi tối', status: 'Mới', createdAt: today },
-      { id: U.id('ld'), name: 'Nguyễn Đức Anh', phone: '0977333444', course: 'Giao tiếp A1 – Mất gốc', note: '', status: 'Đã liên hệ', createdAt: today });
+      { id: U.id('ld'), name: 'Trần Hoài Phương', phone: '0988111222', courseId: 'co6', course: 'IELTS Foundation 5.0', branchId: 'br1', branch: 'ABC Cầu Giấy', need: 'Kiểm tra đầu vào', source: 'Website', ownerId: 'u2', note: 'Muốn học buổi tối hoặc cuối tuần', status: 'Mới', createdAt: today },
+      { id: U.id('ld'), name: 'Nguyễn Đức Anh', phone: '0977333444', courseId: 'co2', course: 'Giao tiếp A1 – Mất gốc', branchId: 'br2', branch: 'ABC Hà Đông', need: 'Tư vấn lộ trình', source: 'Facebook', ownerId: 'u2', note: 'Đã gọi trao đổi lịch học tối 2-4', status: 'Đã liên hệ', createdAt: today },
+      { id: U.id('ld'), name: 'Phạm Bảo Ngọc', phone: '0966555888', courseId: 'co3', course: 'Giao tiếp A2 – Sơ cấp', branchId: 'br1', branch: 'ABC Cầu Giấy', need: 'Học thử', source: 'Giới thiệu', ownerId: 'u2', note: 'Bạn học viên cũ giới thiệu', status: 'Mới', createdAt: today });
     return db;
   },
 };

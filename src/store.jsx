@@ -70,7 +70,7 @@ function LoadedStore({ boot, children }) {
   const db = boot.db; // lớp rules sửa db rồi commit() để lưu và vẽ lại
   const [ver, setVer] = useState(0);
   const [unsaved, setUnsaved] = useState(false);
-  const [user, setUserState] = useState(() => { try { return db.users.find((u) => !u.pendingSetup && u.id === sessionStorage.getItem(SKEY)) || null; } catch { return null; } });
+  const [user, setUserState] = useState(() => { try { return db.users.find((u) => R.isActiveAccount(db, u) && u.id === sessionStorage.getItem(SKEY)) || null; } catch { return null; } });
   const branchId = branchOfManager(user);
   const visibleDb = useMemo(() => branchId ? branchView(db, user) : db, [db, user, branchId, ver]);
   const [toasts, setToasts] = useState([]);
@@ -102,7 +102,7 @@ function LoadedStore({ boot, children }) {
   useEffect(() => { if (boot.notice) toast(boot.notice, 'err'); }, [boot, toast]);
 
   const replaceDb = useCallback((d) => {
-    const active = userRef.current, updated = active && d.users.find((x) => x.id === active.id && !x.pendingSetup);
+    const active = userRef.current, updated = active && d.users.find((x) => x.id === active.id && R.isActiveAccount(d, x));
     if (active && (!updated || active.role !== updated.role || branchOfManager(active) !== branchOfManager(updated))) setModal(null);
     Object.keys(db).forEach((k) => delete db[k]); Object.assign(db, d); snap.current = JSON.stringify(db);
     userRef.current = updated || null;

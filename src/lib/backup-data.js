@@ -43,6 +43,15 @@ export function validateBackup(db) {
     find('branches', room.branchId, 'Phòng học');
     check(Number.isInteger(room.capacity) && room.capacity > 0, 'sức chứa phòng');
   }
+  for (const co of db.courses) {
+    check(text(co.name) && money(co.fee) && co.fee > 0 && Number.isInteger(co.sessions) && co.sessions >= 1, 'khóa học');
+  }
+  for (const t of db.terms) {
+    check(text(t.name) && day(t.start) && day(t.end) && t.start < t.end, 'đợt đào tạo');
+  }
+  for (const a of db.assistants || []) {
+    check(text(a.name), 'trợ giảng');
+  }
   for (const c of db.classes) {
     find('branches', c.branchId, 'Lớp học');
     find('courses', c.courseId, 'Lớp học');
@@ -123,6 +132,10 @@ export function validateBackup(db) {
         optional('branches', a.branchId, 'Phân bổ số dư');
       }
     }
+  }
+  for (const x of db.expenses || []) {
+    check(day(x.date) && money(x.amount) && x.amount > 0 && R.EXPENSE_CATS.includes(x.category), 'khoản chi');
+    if (!x.voided) optional('branches', x.branchId, 'Khoản chi');
   }
   db.meta.receiptSeq = R.receiptSequence(db);
   return db;

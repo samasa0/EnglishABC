@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { lockout, fmtSecs, MAX_USER } from '../lib/lockout.js';
 import { useStore } from '../store.jsx';
+import { R } from '../lib/rules.js';
 import { ROLE } from '../lib/util.js';
 import { Icon } from '../icons.jsx';
 
@@ -13,10 +14,10 @@ const ACCOUNT_BUTTON = 'min-w-0 cursor-pointer rounded-none border border-[#dce4
 
 export function Login({ quickCredential }) {
   const { db, setUser } = useStore();
-  const quickUsers = QUICK_LOGINS.map((username) => db.users.find((u) => u.username === username && !u.pendingSetup && u.password)).filter(Boolean);
+  const quickUsers = QUICK_LOGINS.map((username) => db.users.find((u) => u.username === username && R.isActiveAccount(db, u) && u.password)).filter(Boolean);
   const seen = new Set();
   const loginChoices = [
-    ...db.users.filter((u) => !u.branchId && DEMO_LOGINS.get(u.id) === u.username && u.password === DEMO_PASSWORD),
+    ...db.users.filter((u) => !u.branchId && R.isActiveAccount(db, u) && DEMO_LOGINS.get(u.id) === u.username && u.password === DEMO_PASSWORD),
     ...quickUsers,
   ].filter((u) => !seen.has(u.id) && seen.add(u.id));
   const accountLabel = (u) => db.branches.find((b) => b.id === u.branchId)?.name || SHORT_ROLE[u.role] || ROLE[u.role];
@@ -48,6 +49,9 @@ export function Login({ quickCredential }) {
       const r = lockout.fail(name);
       if (r.locked) { setLock({ ...r, user: name }); return setErr(`Nhập sai quá ${MAX_USER} lần. Đăng nhập tạm khóa ${fmtSecs(r.secs)}.`); }
       return setErr(`Sai tên đăng nhập hoặc mật khẩu.${r.left <= 2 ? ` Còn ${r.left} lần thử trước khi bị khóa tạm.` : ''}`);
+    }
+    if (!R.isActiveAccount(db, u)) {
+      return setErr('Tài khoản giáo viên hiện đang ở trạng thái Nghỉ và không thể đăng nhập.');
     }
     if (u.username === REMEMBERABLE_LOGIN) {
       quickCredential.current = password !== DEMO_PASSWORD && fd.has('rememberQuick') ? { userId: u.id, password } : null;

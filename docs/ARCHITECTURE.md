@@ -9,7 +9,7 @@
 
 Hệ thống được thiết kế theo mô hình **Client-Side Layered Architecture (Kiến trúc phân tầng phía trình duyệt, Local-First)** kết hợp **Dual-Build Pipeline** (hai bản đóng gói tách biệt từ cùng một mã nguồn bằng Vite 8 + React 19 + Tailwind CSS 4):
 
-1. **Phần mềm quản lý nội bộ (`npm run build` → `dist`, cổng `5173`):** chạy hoàn toàn trên trình duyệt tại máy trung tâm, không phụ thuộc máy chủ backend; toàn bộ luật nghiệp vụ nằm trong tầng thuần JavaScript (`src/lib/rules.js`) tách biệt hoàn toàn với React/DOM để có thể kiểm thử độc lập trên Node.js (`127` ca kiểm thử).
+1. **Phần mềm quản lý nội bộ (`npm run build` → `dist`, cổng `5173`):** chạy hoàn toàn trên trình duyệt tại máy trung tâm, không phụ thuộc máy chủ backend; toàn bộ luật nghiệp vụ nằm trong tầng thuần JavaScript (`src/lib/rules.js`) tách biệt hoàn toàn với React/DOM để có thể kiểm thử độc lập trên Node.js (`131` ca kiểm thử).
 2. **Cổng tuyển sinh công khai (`npm run build:web` → `dist-web`, cổng `5180`):** chỉ đóng gói giao diện tuyển sinh tĩnh (`web.jsx` + `landing.jsx`), không chứa mã quản trị hay dữ liệu nội bộ; đọc danh mục công khai từ `public/site-data.json` và gửi đăng ký tư vấn tới dịch vụ tiếp nhận bên ngoài (`SITE.lead.endpoint`).
 
 ---
@@ -170,7 +170,7 @@ flowchart LR
 | **Domain Logic** | `src/lib/rules.js`, `src/lib/access.js`, `src/lib/balance.js`, `src/lib/seed.js` | Toàn bộ quy tắc nghiệp vụ đào tạo/tài chính, ma trận quyền `PERMS`, giao dịch nguyên tử `R.atomic`, sổ số dư & dữ liệu khởi tạo mẫu. |
 | **I/O & Integration** | `src/lib/xlsx.js`, `src/lib/leads-import.js`, `src/lib/util.js`, `src/lib/site-data.js`, `src/lib/lead.js` | Đọc/ghi tệp `.xlsx`/CSV trực tiếp bằng JS, in biên lai A5 / phiếu kết quả A4 / chứng nhận, xuất `site-data.json` và gửi form Lead công khai. |
 | **Persistence & Backup** | `src/lib/backup.js`, `src/lib/backup-data.js` | Lưu snapshot vào `IndexedDB`, tự động ghi tệp JSON ra thư mục máy qua File System Access API và kiểm định toàn vẹn 20 bảng trước khi nạp khôi phục. |
-| **Verification** | `run-tests.js`, `src/lib/tests.js` | Bộ 127 ca kiểm thử nghiệp vụ chạy trực tiếp trên Node.js kiểm chứng toàn bộ tầng `src/lib/*`. |
+| **Verification** | `run-tests.js`, `src/lib/tests.js` | Bộ 131 ca kiểm thử nghiệp vụ chạy trực tiếp trên Node.js kiểm chứng toàn bộ tầng `src/lib/*`. |
 
 ---
 
