@@ -20,7 +20,7 @@ Hệ thống phục vụ hoạt động vận hành đào tạo toàn diện c�
 | **A4** | **Kế toán** | `accountant` | Thu học phí, chia đợt đóng, in biên lai, hủy phiếu thu, hoàn tiền từ số dư, ghi nhận thu chi & lãi/lỗ, xem bảng thù lao, nhắc học phí, xem báo cáo. |
 | **A5** | **Giáo viên** | `teacher` | Xem lịch dạy và thống kê ca dạy, điểm danh buổi học, nhập điểm BTVN và điểm thi 4 kỹ năng, viết nhận xét học viên và in phiếu kết quả học tập. |
 | **A6** | **Chủ trung tâm** | `owner` | Quyền **chỉ xem (Read-only)** trên toàn bộ số liệu tổng quan, lớp học, lịch, học viên, học phí, thu chi, báo cáo, tư vấn và nhật ký; mọi thao tác ghi đều bị chặn. |
-| **A7** | **Khách / Phụ huynh** | Tác nhân ngoài (Web công khai) | Tra cứu khóa học, lớp sắp khai giảng, học phí, cơ sở và gửi yêu cầu tư vấn / học thử / kiểm tra đầu vào. |
+| **A7** | **Khách / Phụ huynh (Web công khai)** | Tác nhân ngoài (`build:web`, không đăng nhập nội bộ) | Tra cứu khóa học, lớp sắp khai giảng, học phí, cơ sở và gửi yêu cầu tư vấn / học thử / kiểm tra đầu vào trên website tuyển sinh công khai. |
 
 ### 1.1b. Tài khoản demo (mật khẩu `123456`)
 
@@ -55,7 +55,7 @@ Hệ thống phục vụ hoạt động vận hành đào tạo toàn diện c�
 
 ```mermaid
 flowchart LR
-    GUEST["Khách / Phụ huynh"]
+    GUEST["Khách / Phụ huynh (Web công khai)"]
     ENROLL["Nhân viên ghi danh"]
     ACC["Kế toán"]
     TCH["Giáo viên"]
@@ -116,7 +116,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    GUEST["Khách / Phụ huynh"]
+    GUEST["Khách / Phụ huynh (Web công khai)"]
     ENROLL["Nhân viên ghi danh"]
     MGR["Quản lý đào tạo"]
 
@@ -163,7 +163,7 @@ flowchart LR
         UC08(["UC-08: Xếp lịch học & phân công GV/Phòng"])
         UC09(["UC-09: Mở đăng ký lớp học"])
         UC10(["UC-10: Xác nhận mở lớp đang học"])
-        UC11(["UC-11: Đổi lịch một buổi học"])
+        UC11(["UC-11: Đổi lịch buổi học & đổi GV hàng loạt"])
         UC12(["UC-12: Dời lịch nghỉ lễ hàng loạt"])
         UC13(["UC-13: Kết thúc hoặc hủy lớp học"])
         UC13V(["UC-13V: Xem thời khóa biểu & chi tiết lớp"])
@@ -376,7 +376,7 @@ stateDiagram-v2
     MoDangKy --> DangHoc : Xác nhận mở lớp (sĩ số xác nhận >= 10)
     MoDangKy --> DaHuy : Hủy lớp (hoàn tiền đã đóng vào số dư)
     DangHoc --> KetThuc : Kết thúc lớp (đã dạy >= 1 buổi)
-    DangHoc --> DaHuy : Hủy lớp giữa chừng (trừ buổi đã học, hoàn dư)
+    DangHoc --> DaHuy : Hủy lớp trống chưa dạy (0 buổi đã học & 0 HV xác nhận, hoàn đủ vào số dư)
     KetThuc --> [*]
     DaHuy --> [*]
 ```
@@ -387,7 +387,7 @@ stateDiagram-v2
 stateDiagram-v2
     [*] --> ChoDongPhi : Ghi danh vào lớp (UC-14)
     ChoDongPhi --> DaXacNhan : Thu học phí đạt >= 50% (UC-22)
-    ChoDongPhi --> DaHuy : Hết hạn giữ chỗ 7 ngày / Duyệt hủy
+    ChoDongPhi --> DaHuy : Hết hạn giữ chỗ 7 ngày / Duyệt hủy / Lớp kết thúc chưa đóng đủ 50%
     ChoDongPhi --> DaChuyenLop : Duyệt chuyển lớp (UC-20)
     DaXacNhan --> ChoDongPhi : Hủy phiếu thu làm tổng đóng < 50% (UC-26)
     DaXacNhan --> HoanThanh : Lớp kết thúc (UC-13)
@@ -406,12 +406,12 @@ stateDiagram-v2
 
 ### UC-00: Đăng nhập, Khóa tạm thời & Đổi mật khẩu
 - **Tác nhân:** Tất cả nhân viên nội bộ (`manager`, `enroll`, `accountant`, `teacher`, `owner`).
-- **Tiền điều kiện:** Tài khoản đã tồn tại, đang hoạt động và đã thiết lập mật khẩu.
+- **Tiền điều kiện:** Tài khoản đã tồn tại, đang hoạt động (không bị khóa thiết lập mật khẩu và nếu là giáo viên thì hồ sơ giáo viên đang ở trạng thái `Đang dạy` — `R.isActiveAccount`).
 - **Luồng chính:**
   1. Người dùng nhập tên đăng nhập và mật khẩu tại màn hình Đăng nhập.
-  2. Hệ thống kiểm tra trạng thái khóa đăng nhập (`lockout.js`), xác thực thông tin và mở trang **Tổng quan** (hiển thị khối *Việc cần làm hôm nay* theo vai trò).
+  2. Hệ thống kiểm tra trạng thái khóa đăng nhập (`lockout.js`), xác thực thông tin và mở trang **Tổng quan** (hiển thị khối *Việc cần làm hôm nay* phân 3 nhóm **Đào tạo / Học phí / Tuyển sinh** theo vai trò; ẩn với Chủ trung tâm).
   3. Người dùng có thể chọn **Đổi mật khẩu** ở thanh bên bất kỳ lúc nào bằng cách nhập mật khẩu hiện tại và mật khẩu mới.
-- **Ngoại lệ:** Nhập sai mật khẩu liên tiếp **5 lần** → hệ thống tự động khóa đăng nhập **5 phút** (có bộ đếm ngược, không bị xóa khi tải lại trang).
+- **Ngoại lệ:** Nhập sai mật khẩu liên tiếp **5 lần** → hệ thống tự động khóa đăng nhập **5 phút** (có bộ đếm ngược, không bị xóa khi tải lại trang). Tài khoản giáo viên đã chuyển trạng thái `Nghỉ` bị chặn đăng nhập, giữ phiên và mọi thao tác điểm danh/nhập điểm/nhận xét.
 
 ---
 
@@ -443,13 +443,13 @@ stateDiagram-v2
 
 ---
 
-### UC-12: Dời lịch nghỉ lễ hàng loạt / Đổi lịch 1 buổi học
+### UC-11 / UC-12: Đổi lịch 1 buổi, Đổi GV hàng loạt & Dời lịch nghỉ lễ
 - **Tác nhân:** Quản lý đào tạo.
-- **Tiền điều kiện:** Các buổi cần dời chưa diễn ra (`!held`) và thuộc lớp `Mở đăng ký` hoặc `Đang học`.
+- **Tiền điều kiện:** Các buổi cần dời/đổi chưa diễn ra (`!held`) và thuộc lớp `Mở đăng ký` hoặc `Đang học`.
 - **Luồng chính:**
-  1. Quản lý chọn khoảng ngày nghỉ lễ (tối đa 60 ngày) và phạm vi chi nhánh/lớp (hoặc chọn 1 buổi cụ thể cần đổi ngày/giờ/phòng/GV).
-  2. Hệ thống lập phương án xem trước (`bulkShiftPlan`): dời các buổi chưa học sang cuối khóa, giữ đúng thứ trong tuần và tự động tránh trùng phòng, giáo viên, trợ giảng và học viên.
-  3. Quản lý xác nhận áp dụng; hệ thống cập nhật buổi học, lưu lịch sử đổi lịch và tự động cập nhật nội dung lịch học bù/nhắc khai giảng liên quan.
+  1. **Đổi lịch 1 buổi (`R.rescheduleSession`):** Chọn ngày, khung giờ, phòng học, giáo viên/trợ giảng mới kèm lý do; hệ thống chặn đổi sang ngày/khung giờ đã qua trong ngày (`start < clock()`) hoặc trước buổi đã tổ chức, kiểm tra trùng tài nguyên/học viên và sức chứa phòng.
+  2. **Đổi GV / trợ giảng hàng loạt (`R.reassignTeacher`):** Chuyển toàn bộ các buổi chưa diễn ra của lớp `Mở đăng ký` / `Đang học` sang giáo viên/trợ giảng mới (đang dạy, không trùng lịch, có lý do và khác phân công hiện tại).
+  3. **Dời lịch nghỉ lễ hàng loạt (`R.bulkShiftPlan` / `R.bulkShift`):** Chọn khoảng ngày nghỉ từ hôm nay trở đi (tối đa 60 ngày) và phạm vi chi nhánh/lớp; hệ thống lập phương án xem trước dời các buổi chưa học sang cuối khóa theo đúng thứ trong tuần, kiểm tra ngày khai giảng mới vẫn thuộc đợt, lưu lịch sử đổi lịch và tự động cập nhật nội dung lịch học bù/nhắc khai giảng liên quan.
 
 ---
 
@@ -478,9 +478,9 @@ stateDiagram-v2
 - **Tác nhân:** Nhân viên ghi danh (tạo yêu cầu, xếp học lại), Quản lý đào tạo (duyệt / từ chối).
 - **Quy tắc chung:** Mọi yêu cầu phải ghi lý do; một đăng ký không thể có đồng thời 2 yêu cầu rời lớp (`reserve` / `transfer` / `cancel`) đang `Chờ duyệt`. Chỉ Quản lý đào tạo mới được duyệt/từ chối (`NFR-01`).
 - **Chi tiết 4 loại yêu cầu khi được duyệt (`UC-20`):**
-  1. **Bảo lưu (`reserve`):** Chỉ áp dụng cho đăng ký `Đã xác nhận` ở lớp `Đang học`, đã học **≤ 50%** số buổi (`BR-05`). Hệ thống tính tiền bảo lưu = `Đã đóng − Giá trị buổi đã học`, tạo phiếu bảo lưu hạn **3 tháng**, tự hủy các buổi học bù chưa học và **chốt phí các buổi đã học** (`settledFee`). Nếu số đã đóng nhỏ hơn phí buổi đã học (ví dụ sau khi hủy phiếu thu) thì phần chênh lệch vẫn là **công nợ** để Kế toán thu tiếp (phiếu thu gắn `afterExit`); số nợ được ghi vào kết quả duyệt và cảnh báo trước trong hộp thoại tạo yêu cầu bảo lưu. Khi **Học lại (`UC-21`)**, chọn lớp khác cùng khóa, tự giữ tỷ lệ giảm học phí cũ và trừ khoản bảo lưu vào đăng ký mới (`BR-06`).
+  1. **Bảo lưu (`reserve`):** Chỉ áp dụng cho đăng ký `Đã xác nhận` ở lớp `Đang học`, đã học **≤ 50%** số buổi (`BR-05`); hệ thống chặn bảo lưu `0 đ` khi học viên chưa đóng tiền và chưa học buổi nào (yêu cầu hủy đăng ký thay vì bảo lưu). Hệ thống tính tiền bảo lưu = `Đã đóng − Giá trị buổi đã học`, tạo phiếu bảo lưu hạn **3 tháng**, tự hủy các buổi học bù chưa học và **chốt phí các buổi đã học** (`settledFee`). Nếu số đã đóng nhỏ hơn phí buổi đã học (ví dụ sau khi hủy phiếu thu) thì phần chênh lệch vẫn là **công nợ** để Kế toán thu tiếp (phiếu thu gắn `afterExit`); số nợ được ghi vào kết quả duyệt và cảnh báo trước trong hộp thoại tạo yêu cầu bảo lưu. Khi **Học lại (`UC-21`)**, chọn lớp khác cùng khóa (có nút *Học lại* ngay trên màn hình Đơn yêu cầu), tự giữ tỷ lệ giảm học phí cũ và trừ khoản bảo lưu vào đăng ký mới (`BR-06`).
   2. **Chuyển lớp (`transfer`):** Chỉ chuyển giữa các khóa **cùng trình độ** (`BR-07`), lớp đích đáp ứng đủ điều kiện ghi danh. Giữ nguyên tỷ lệ giảm học phí; tiền chuyển sang lớp mới = `Đã đóng − Giá trị buổi đã học ở lớp cũ`; lệch phí đắt hơn thì còn phải đóng thêm, rẻ hơn thì phần dư cộng vào **Số dư học viên** (`BR-08`).
-  3. **Học bù (`makeup`):** Áp dụng cho buổi học viên bị `Vắng` hoặc `Nghỉ có phép`, sắp xếp vào buổi tương lai của **lớp khác cùng khóa** đang học, tối đa **2 buổi / đăng ký**, không vượt sức chứa phòng và không trùng lịch học viên (`BR-09`). Chỗ học bù được giữ ngay từ khi tạo đơn; đơn học bù **đã quá ngày mà chưa điểm danh** không còn chiếm chỗ (`R.seatsNeeded` bỏ qua `expiredMakeup`) nên không chặn ghi danh mới dù `syncAuto` chưa chạy.
+  3. **Học bù (`makeup`):** Áp dụng cho buổi học viên bị `Vắng` hoặc `Nghỉ có phép`, sắp xếp vào buổi tương lai của **lớp khác cùng khóa** đang học (chặn buổi cùng ngày đã qua giờ bắt đầu `start < clock()`), tối đa **2 buổi / đăng ký**, không vượt sức chứa phòng và không trùng lịch học viên (`BR-09`). Chỗ học bù được giữ ngay từ khi tạo đơn; đơn học bù **đã quá ngày mà chưa điểm danh** không còn chiếm chỗ (`R.seatsNeeded` bỏ qua `expiredMakeup`) nên không chặn ghi danh mới dù `syncAuto` chưa chạy.
   4. **Hủy đăng ký (`cancel`):** Chốt học phí theo số buổi đã học (`settledFee`), hoàn phần chênh lệch `Đã đóng − Giá trị buổi đã học` vào **Số dư học viên**; nếu lớp cũ còn công nợ buổi đã học thì vẫn cho phép thu tiếp phần nợ này.
 
 ---
@@ -537,6 +537,8 @@ stateDiagram-v2
 | **BR-14** | Điều kiện cấp giấy chứng nhận hoàn thành & ngưỡng cảnh báo vắng liên tiếp | Chuyên cần `≥ 80%`, Vắng `≥ 3` buổi |
 | **BR-15** | Bảo lưu chốt phí các buổi đã học (`settledFee`); phần chưa đóng vẫn là công nợ thu được sau bảo lưu (`afterExit`) | Bắt buộc |
 | **BR-16** | Đơn học bù quá ngày chưa điểm danh không chiếm chỗ khi tính sức chứa (`seatsNeeded`) | Bắt buộc |
+| **BR-17** | Hủy lớp chỉ áp dụng trước khai giảng hoặc lớp `Đang học` có `0` buổi đã học & `0` HV xác nhận; cho phép đổi GV hàng loạt cho các buổi chưa dạy | Bắt buộc |
+| **BR-18** | Khóa tự động tài khoản giáo viên đã `Nghỉ` (`isActiveAccount`); chặn đổi lịch/học bù vào khung giờ cùng ngày đã bắt đầu (`start < clock()`) | Bắt buộc |
 
 ---
 
@@ -884,7 +886,7 @@ erDiagram
 | 2 | `rooms` | `id` | `branchId → branches` | Phòng học theo cơ sở; `capacity > 0` chặn vượt sĩ số lớp và chỗ học bù. |
 | 3 | `courses` | `id` | — | Khóa học (`level` kiểm soát chuyển lớp cùng trình độ; `sessions`, `fee`, `examMax`). |
 | 4 | `terms` | `id` | — | Đợt đào tạo theo quý 3 tháng (`start`–`end`); ngày khai giảng lớp phải thuộc đợt. |
-| 5 | `teachers` | `id` | — | Giáo viên, trạng thái dạy, lịch rảnh (`availability`) và định mức thù lao (`rateUnit`, `rate`). |
+| 5 | `teachers` | `id` | — | Giáo viên, trạng thái dạy, lịch rảnh (`availability`) và định mức thù lao (`compensation: { unit, amount }`). |
 | 6 | `assistants` | `id` | — | Trợ giảng, lịch rảnh và định mức thù lao theo ca/giờ. |
 | 7 | `users` | `id` | `branchId → branches`, `teacherId → teachers` | Tài khoản nội bộ; `username` duy nhất không phân biệt hoa/thường; luôn giữ ≥ 1 QL toàn hệ thống. |
 | 8 | `classes` | `id` | `courseId`, `branchId`, `termId`, `roomId`, `teacherId`, `assistantId` | Lớp học (`code` sinh tự động không trùng); phòng học phải cùng cơ sở với lớp. |
@@ -892,8 +894,7 @@ erDiagram
 | 10 | `leads` | `id` | `branchId`, `courseId`, `studentId` | Hồ sơ khách tư vấn; nhúng mảng `contacts`, `appointments` và kết quả kiểm tra `placement`. |
 | 11 | `students` | `id` | `branchId → branches` | Hồ sơ học viên; `balance ≥ 0` luôn khớp giao dịch mới nhất trong `ledger`. |
 | 12 | `enrollments` | `id` | `studentId`, `classId`, `leadId`, `renewedFrom`, `transferredFrom`, `resumedFrom` | Đăng ký học (`settledFee` chốt phí buổi đã học khi hủy / chuyển lớp / bảo lưu); nhúng `discount`, kế hoạch chia đợt `plan`, điểm thi 4 kỹ năng và nhận xét `remark`. |
-| 13 | `payments` | `id` | `enrollmentId`, `studentId` | Phiếu thu (
-o` duy nhất dạng `PT00001`); hỗ trợ hủy giữ vết (`voided`) và thu nợ lớp cũ hoặc sau bảo lưu (`afterExit`). |
+| 13 | `payments` | `id` | `enrollmentId`, `studentId` | Phiếu thu (`no` duy nhất dạng `PT00001`); hỗ trợ hủy giữ vết (`voided`) và thu nợ lớp cũ hoặc sau bảo lưu (`afterExit`). |
 | 14 | `attendance` | `id` | `sessionId`, `enrollmentId`, `studentId`, `makeupReq → requests` | Điểm danh + điểm BTVN (`0–10`) + lịch sử chỉnh sửa `history`; hỗ trợ cả học viên học bù. |
 | 15 | `requests` | `id` | `studentId`, `data.enrollmentId`, `data.toClassId`, `data.missedSessionId`, `data.targetSessionId` | Đơn yêu cầu học vụ (`reserve`, `transfer`, `cancel`, `makeup`) và kết quả duyệt/từ chối. |
 | 16 | `reservations` | `id` | `studentId`, `enrollmentId`, `resumedTo → enrollments` | Phiếu bảo lưu chứa số tiền giữ lại `credit` và hạn sử dụng `expires` (3 tháng). |

@@ -1,4 +1,4 @@
-# Sơ đồ Hoạt động (Activity Diagram) – Nghiệp vụ cốt lõi DT06 (ABC English)
+ # Sơ đồ Hoạt động (Activity Diagram) – Nghiệp vụ cốt lõi DT06 (ABC English)
 
 > Bộ 4 sơ đồ hoạt động (Activity Diagram) minh họa các luồng nghiệp vụ trọng tâm và 3 điểm khó chính của đề tài **DT06 – Quản lý đào tạo trung tâm ngoại ngữ**, đối chiếu trực tiếp với mã nguồn [src/lib/rules.js](../src/lib/rules.js).
 > File draw.io tương ứng (4 trang có Swimlane chuẩn UML): [docs/activity-diagrams.drawio](./activity-diagrams.drawio).
@@ -20,13 +20,15 @@ flowchart TD
     D1 -->|"Có"| D2{"Trùng phòng / GV / trợ giảng / lịch rảnh / học viên?"}
     D2 -->|"Có xung đột"| E2["Liệt kê tối đa 3 buổi trùng & Hoàn tác"]
     E2 --> A2
-    D2 -->|"Không trùng"| S2["Lưu lịch học & Mở đăng ký lớp (status = Mở đăng ký)"]
-    S2 --> W1["Tiếp nhận ghi danh & thu học phí từ học viên"]
-    W1 --> A3["Quản lý: Bấm Xác nhận mở lớp"]
-    A3 --> D3{"Số HV Đã xác nhận >= sĩ số tối thiểu (10)?"}
-    D3 -->|"Chưa đủ"| E3["Chặn mở lớp (Báo thiếu bao nhiêu học viên)"]
+    D2 -->|"Không trùng"| S2["Lưu lịch học (R.setSchedule, lớp vẫn ở trạng thái Nháp)"]
+    S2 --> A2B["Quản lý: Bấm Mở đăng ký (R.openRegistration -> Mở đăng ký)"]
+    A2B --> W1["Tiếp nhận ghi danh & thu học phí từ học viên"]
+    W1 --> A3["Quản lý: Bấm Xác nhận mở lớp (R.confirmOpen)"]
+    A3 --> S2B["Hệ thống: Tự hủy giữ chỗ quá 7 ngày (expireHolds) & kiểm tra lại tài nguyên / GV còn Đang dạy"]
+    S2B --> D3{"Số HV Đã xác nhận >= sĩ số tối thiểu (10) & không xung đột?"}
+    D3 -->|"Chưa đủ / Xung đột"| E3["Chặn mở lớp (Báo thiếu bao nhiêu HV hoặc buổi trùng)"]
     E3 --> W1
-    D3 -->|"Đủ sĩ số"| S3["Chuyển lớp sang Đang học & cho phép Điểm danh"]
+    D3 -->|"Hợp lệ"| S3["Chuyển lớp sang Đang học & cho phép Điểm danh"]
     S3 --> END(["Kết thúc"])
 ```
 
@@ -39,7 +41,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     START(["Bắt đầu"]) --> A1["Ghi danh: Chọn Học viên & Lớp (Mở đăng ký / Đang học <= 2 buổi)"]
-    A1 --> D1{"Học viên hoạt động, lớp còn chỗ & không trùng lịch HV?"}
+    A1 --> D1{"HV hoạt động, còn chỗ (tính cả học bù), chưa trùng khóa trong đợt & không trùng lịch HV?"}
     D1 -->|"Vi phạm"| E1["Từ chối ghi danh & thông báo lý do"]
     E1 --> END(["Kết thúc"])
     D1 -->|"Hợp lệ"| S1["Tạo đăng ký (status = Chờ đóng phí, giữ chỗ 7 ngày)"]
@@ -61,13 +63,13 @@ flowchart TD
 
 ---
 
-## 3. Activity 3: Xử lý Yêu cầu đặc biệt (Bảo lưu / Chuyển lớp / Học bù) & Quyết toán học phí
+## 3. Activity 3: Xử lý Yêu cầu đặc biệt (Bảo lưu / Chuyển lớp / Học bù / Hủy đăng ký) & Quyết toán học phí
 
-*Trọng tâm DT06: Phân quyền chỉ Quản lý được duyệt (`NFR-01`), quy tắc bảo lưu <= 50% buổi, chuyển lớp cùng trình độ, học bù tối đa 2 buổi và quyết toán học phí buổi đã học vào sổ số dư / công nợ (`BR-05` → `BR-09`, `BR-15`).*
+*Trọng tâm DT06: Phân quyền chỉ Quản lý được duyệt (`NFR-01`), quy tắc bảo lưu ≤ 50% buổi (chặn bảo lưu 0 đ khi chưa học), chuyển lớp cùng trình độ, học bù tối đa 2 buổi (chặn buổi cùng ngày đã qua giờ bắt đầu), hủy đăng ký và quyết toán học phí buổi đã học vào sổ số dư / công nợ (`BR-05` → `BR-09`, `BR-15`, `AUDIT-FIX-2..4`).*
 
 ```mermaid
 flowchart TD
-    START(["Bắt đầu"]) --> A1["Ghi danh: Chọn đăng ký & tạo yêu cầu (Bảo lưu / Chuyển lớp / Học bù) kèm lý do"]
+    START(["Bắt đầu"]) --> A1["Ghi danh: Chọn đăng ký & tạo yêu cầu (Bảo lưu / Chuyển lớp / Học bù / Hủy) kèm lý do"]
     A1 --> S1["Hệ thống: Kiểm tra điều kiện sơ bộ theo loại yêu cầu (R.V)"]
     S1 --> D1{"Đủ điều kiện tạo đơn?"}
     D1 -->|"Không"| E1["Báo lỗi quy tắc nghiệp vụ & không tạo đơn"]
@@ -79,12 +81,14 @@ flowchart TD
     S_REJ --> END
     D2 -->|"Phê duyệt"| S_REVAL["Kiểm tra lại toàn bộ điều kiện tại thời điểm duyệt (R.atomic)"]
     S_REVAL --> D3{"Loại yêu cầu?"}
-    D3 -->|"Bảo lưu (<= 50% buổi)"| X_RES["Chốt phí buổi đã học (settledFee), tạo phiếu bảo lưu hạn 3 tháng & hủy buổi học bù chưa học"]
-    D3 -->|"Chuyển lớp (cùng trình độ)"| X_TRF["Trừ phí buổi đã học ở lớp cũ, giữ tỷ lệ giảm giá, tạo đăng ký lớp mới & cộng dư vào Số dư / chốt nợ lớp cũ"]
-    D3 -->|"Học bù (<= 2 buổi, lớp khác cùng khóa)"| X_MK["Xác nhận lịch học bù & thêm HV vào danh sách điểm danh buổi đích"]
+    D3 -->|"Bảo lưu (<= 50% buổi, chặn 0 đ khi chưa học)"| X_RES["Chốt phí buổi đã học (settledFee), tạo phiếu bảo lưu 3 tháng, hủy học bù chưa học & giữ công nợ nếu đóng thiếu"]
+    D3 -->|"Chuyển lớp (cùng trình độ)"| X_TRF["Trừ phí buổi đã học ở lớp cũ, giữ % giảm giá, tạo đăng ký lớp mới & cộng dư vào Số dư / chốt nợ lớp cũ"]
+    D3 -->|"Học bù (<= 2 buổi, chặn buổi đã qua giờ bắt đầu)"| X_MK["Xác nhận lịch học bù & thêm HV vào danh sách điểm danh buổi đích"]
+    D3 -->|"Hủy đăng ký (UC-19)"| X_CAN["Chốt phí buổi đã học (settledFee), hoàn phần dư vào Số dư (ledger) / giữ công nợ & hủy buổi học bù"]
     X_RES --> S_DONE["Cập nhật đơn Đã duyệt, ghi kết quả & nhật ký Audit"]
     X_TRF --> S_DONE
     X_MK --> S_DONE
+    X_CAN --> S_DONE
     S_DONE --> END
 ```
 
@@ -96,7 +100,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    START(["Bắt đầu"]) --> A1["Quản lý: Chọn khoảng ngày nghỉ (<= 60 ngày), chi nhánh/lớp & lý do"]
+    START(["Bắt đầu"]) --> A1["Quản lý: Chọn khoảng ngày nghỉ (từ hôm nay trở đi, <= 60 ngày), chi nhánh/lớp & lý do"]
     A1 --> A2["Quản lý: Bấm Xem trước (R.bulkShiftPlan)"]
     A2 --> S1["Hệ thống: Nhân bản CSDL tạm (Dry-run) & lọc các buổi chưa dạy trong khoảng nghỉ"]
     S1 --> S2["Đặt con trỏ cursor = ngày sau buổi cuối cùng còn lại của lớp"]
@@ -109,6 +113,6 @@ flowchart TD
     D2 -->|"Hết"| A3["Hiển thị bảng xem trước (Ngày cũ -> Ngày mới) cho Quản lý"]
     A3 --> D3{"Quản lý xác nhận áp dụng?"}
     D3 -->|"Hủy"| END(["Kết thúc"])
-    D3 -->|"Xác nhận"| S4["Thực thi thật (R.atomic), lưu lịch sử s.history, đánh lại số buổi & cập nhật lịch học bù"]
+    D3 -->|"Xác nhận"| S4["Thực thi thật (R.atomic), kiểm tra ngày khai giảng thuộc đợt, lưu s.history, đánh lại số buổi & cập nhật học bù"]
     S4 --> END
 ```
