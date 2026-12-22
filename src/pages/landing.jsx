@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { Reveal, ScrollProgress, BackToTop, useScrolled, confetti } from '../fx.jsx';
 import { CFG, U } from '../lib/rules.js';
 import { NEEDS } from '../lib/site-data.js';
-import { sendLead, rateLimited } from '../lib/lead.js';
+import { leadEndpoint, sendLead, rateLimited } from '../lib/lead.js';
 import { SITE, telHref, zaloHref, mapHref, mapEmbed } from '../site.config.js';
 import { Icon } from '../icons.jsx';
 
@@ -144,10 +144,11 @@ function LeadForm({ data, selection, saveLocal, contact }) {
   const [course, setCourse] = useState(selection.course || '');
   const [branch, setBranch] = useState(selection.branch || '');
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false), [done, setDone] = useState(null);
+  const canSubmit = !!saveLocal || !!leadEndpoint();
 
   async function submit(e) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !canSubmit) return;
     const form = e.currentTarget, fd = new FormData(form);
     if (fd.get('website')) {
       setDone({ ok: true, name: '' });
@@ -177,12 +178,9 @@ function LeadForm({ data, selection, saveLocal, contact }) {
     };
     setBusy(true);
     setErr('');
-    let sent = false, failed = false;
-    try {
-      sent = await sendLead(lead);
-    } catch {
-      failed = true;
-    }
+    let sent = false;
+    try { sent = await sendLead(lead); }
+    catch { /* Hiện cách liên hệ trực tiếp nếu không lưu được tại trung tâm. */ }
     const saved = saveLocal ? saveLocal({ ...lead, source: sent ? 'Website (đã gửi)' : 'Website' }) : false;
     setBusy(false);
     if (sent || saved) {
@@ -190,14 +188,14 @@ function LeadForm({ data, selection, saveLocal, contact }) {
       setDone({ ok: true, name, sent, saved });
       confetti();
     } else {
-      setDone({ ok: false, failed, name });
+      setDone({ ok: false });
     }
   }
 
-  if (done) {
+  if (done || !canSubmit) {
     return (
       <div role="status" className="rounded-2xl border border-slate-200 bg-white p-7 text-[#0f2143] shadow-lg md:p-8">
-        {done.ok ? (
+        {done?.ok ? (
           <>
             <span className="grid size-12 place-items-center rounded-xl bg-emerald-600 text-2xl text-white">
               <Ic name="circle-check" weight="fill" />
@@ -216,9 +214,9 @@ function LeadForm({ data, selection, saveLocal, contact }) {
             <span className="grid size-12 place-items-center rounded-xl bg-amber-400 text-2xl text-[#0b1f47]">
               <Ic name="phone" weight="fill" />
             </span>
-            <h3 className="mt-4 text-xl font-extrabold tracking-tight text-[#0b1f47]">Chưa gửi được biểu mẫu trực tuyến</h3>
+            <h3 className="mt-4 text-xl font-extrabold tracking-tight text-[#0b1f47]">{canSubmit ? 'Chưa gửi được biểu mẫu trực tuyến' : 'Liên hệ để đăng ký tư vấn hoặc học thử'}</h3>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              {done.failed ? 'Kết nối mạng đang gián đoạn.' : 'Cổng tiếp nhận trực tuyến đang bảo trì.'} Bạn vui lòng liên hệ trực tiếp hotline học vụ hoặc Zalo bên dưới.
+              {canSubmit ? 'Chưa kết nối được cổng tiếp nhận. ' : ''}Bạn có thể gọi hotline hoặc nhắn Zalo để trung tâm xác nhận lịch.
             </p>
             <div className="mt-5 flex flex-wrap gap-2.5">
               {contact.tel && (
@@ -234,13 +232,13 @@ function LeadForm({ data, selection, saveLocal, contact }) {
             </div>
           </>
         )}
-        <button
+        {canSubmit && <button
           type="button"
           className="mt-6 cursor-pointer text-xs font-extrabold text-[#0b1f47] underline underline-offset-4"
           onClick={() => setDone(null)}
         >
           ← Điền phiếu đăng ký khác
-        </button>
+        </button>}
       </div>
     );
   }

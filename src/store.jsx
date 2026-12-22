@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Seed } from './lib/seed.js';
 import { R } from './lib/rules.js';
-import { recordAudit } from './lib/audit.js';
+import { AUDIT_RETENTION, normalizeAudit, recordAudit, recoverLegacyAudit, retentionCutoff, retentionDays } from './lib/audit.js';
+import { archiveAudit, discardAuditRestore, finishAuditRestore, readAuditArchive, stageAuditRestore } from './lib/audit-archive.js';
 import { branchOfManager, isSystemManager } from './lib/access.js';
 import { branchView, mergeBranchView } from './lib/branch-db.js';
 import { hasDbTables, validateBackup } from './lib/backup-data.js';
@@ -10,6 +11,39 @@ import * as Backup from './lib/backup.js';
 
 const KEY = 'abc_center_db_react_v1', SKEY = 'abc_center_user_react', BKEY = 'abc_center_last_backup_react', BACKUP_DAYS = 7;
 const Ctx = createContext(null);
+
+async function backupPayload(json, capturedAt = new Date().toISOString()) {
+  const data = JSON.parse(json);
+  const cutoff = retentionCutoff(retentionDays(data.meta.auditRetentionDays));
+  const pending = recoverLegacyAudit(data.audit || [], data).map(normalizeAudit).filter((entry) => entry && (!cutoff || entry.at >= cutoff));
+  try {
+    await finishAuditRestore(data.meta.auditRestoreId, cutoff);
+    const archive = await readAuditArchive(cutoff);
+    data.auditArchive = [...new Map([...pending, ...archive.filter((entry) => entry.at <= capturedAt)].map((entry) => [entry.id, entry])).values()];
+    data.audit = [];
+  } catch {
+    data.audit = pending;
+    data.auditIncomplete = true;
+  }
+  delete data.meta.auditRestoreId;
+  return JSON.stringify(data);
+}
+
+function backupAuditEntries(data) {
+  if (data.auditArchive === undefined) return [];
+  if (!Array.isArray(data.auditArchive)) throw new Error('Kho nhật ký trong bản sao lưu không hợp lệ.');
+  return data.auditArchive.map((entry) => {
+    if (!entry || typeof entry.id !== 'string' || typeof entry.action !== 'string' || !Array.isArray(entry.details)
+      || !entry.details.every((item) => item && typeof item.label === 'string'
+        && (!item.fields || Object.values(item.fields).every((pair) => Array.isArray(pair) && pair.length === 2
+          && pair.every((value) => value === null || typeof value === 'string'))))) {
+      throw new Error('Một mục trong kho nhật ký sao lưu không hợp lệ.');
+    }
+    const row = normalizeAudit(entry);
+    if (!row || !row.types.every((type) => typeof type === 'string')) throw new Error('Thông tin mục nhật ký không hợp lệ.');
+    return row;
+  });
+}
 export const useStore = () => useContext(Ctx);
 
 const readRaw = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
@@ -70,6 +104,8 @@ function LoadedStore({ boot, children }) {
   const db = boot.db; // lớp rules sửa db rồi commit() để lưu và vẽ lại
   const [ver, setVer] = useState(0);
   const [unsaved, setUnsaved] = useState(false);
+  const [auditUnavailable, setAuditUnavailable] = useState(false);
+  const archiveState = useRef({ busy: false, copied: new Set() });
   const [user, setUserState] = useState(() => { try { return db.users.find((u) => R.isActiveAccount(db, u) && u.id === sessionStorage.getItem(SKEY)) || null; } catch { return null; } });
   const branchId = branchOfManager(user);
   const visibleDb = useMemo(() => branchId ? branchView(db, user) : db, [db, user, branchId, ver]);
@@ -81,10 +117,11 @@ function LoadedStore({ boot, children }) {
   });
   const [remindHidden, setRemindHidden] = useState(false);
   const [bk, setBk] = useState({ state: 'none', name: '', snapAt: 0, folderAt: 0, error: '' });
-  const refreshBk = useCallback(async () => { const f = await Backup.folder.state().catch(() => ({ state: 'none', name: '' })), m = Backup.status(); setBk({ state: f.state, name: f.name, snapAt: m.snapAt, folderAt: m.folderAt, error: m.lastError }); return f; }, []);
+  const refreshBk = useCallback(async () => { const f = await Backup.folder.state().catch(() => ({ state: 'none', name: '' })), m = Backup.status(); setBk({ state: f.state, name: f.name, snapAt: m.snapAt, folderAt: m.folderAt, error: m.lastError, warning: m.lastWarning }); return f; }, []);
   const runAuto = useCallback(async (json, force) => {
-    const r = await Backup.auto(json, { force });
-    if (r && r.folder) { try { localStorage.setItem(BKEY, String(Date.now())); } catch { /* bỏ qua */ } setBackupAge(0); }
+    const capturedAt = new Date().toISOString();
+    const r = await Backup.auto(() => backupPayload(json, capturedAt), { force });
+    if (r?.folder && !r.partial) { try { localStorage.setItem(BKEY, String(Date.now())); } catch { /* bỏ qua */ } setBackupAge(0); }
     await refreshBk(); return r;
   }, [refreshBk]);
   useEffect(() => { refreshBk(); }, [refreshBk]);
@@ -114,6 +151,29 @@ function LoadedStore({ boot, children }) {
     return false;
   }, [replaceDb]);
 
+  const syncAudit = useCallback(async () => {
+    const state = archiveState.current;
+    if (state.busy) return;
+    const pending = (db.audit || []).filter((entry) => !state.copied.has(entry.id));
+    const cutoff = retentionCutoff(retentionDays(db.meta.auditRetentionDays));
+    if (!pending.length && !cutoff && !db.meta.auditRestoreId) return;
+    state.busy = true;
+    try {
+      if (await finishAuditRestore(db.meta.auditRestoreId, cutoff)) setVer((v) => v + 1);
+      await archiveAudit(recoverLegacyAudit(pending, db), cutoff);
+      // Chỉ bỏ khỏi bản lưu nghiệp vụ ở lần ghi tiếp theo, sau khi IndexedDB đã xác nhận.
+      const current = new Set((db.audit || []).map((entry) => entry.id));
+      for (const entry of pending) if (current.has(entry.id)) state.copied.add(entry.id);
+      setAuditUnavailable(false);
+    } catch { setAuditUnavailable(true); }
+    finally { state.busy = false; }
+  }, [db]);
+  useEffect(() => { syncAudit(); }, [syncAudit, ver]);
+  useEffect(() => {
+    const timer = setInterval(syncAudit, 60000);
+    return () => clearInterval(timer);
+  }, [syncAudit]);
+
   /* Lưu dữ liệu. Trả về true khi đã lưu. Thất bại (hết dung lượng, bị chặn, tab khác đã ghi trước) thì hoàn tác và báo lỗi rõ ràng. */
   const commit = useCallback((label, opts = {}) => {
     const { system = false, selfPassword = false, replacement } = opts || {};
@@ -131,17 +191,33 @@ function LoadedStore({ boot, children }) {
       try { candidate = mergeBranchView(db, visibleRef.current, actor); }
       catch (e) { setVer((v) => v + 1); toast(e.message, 'err'); return false; }
     }
-    candidate.meta.rev = (db.meta.rev || 0) + 1;
-    let entry = null; try { entry = recordAudit(candidate, JSON.parse(snap.current), actor, label); } catch { /* nhật ký lỗi không được chặn việc lưu */ }
-    if (!write(candidate)) {
-      if (candidate === db) {
-        if (entry) db.audit.pop();
-        db.meta.rev -= 1;
-      } else setVer((v) => v + 1);
+    const previousRev = candidate.meta.rev, previousAudit = candidate.audit;
+    const copied = archiveState.current.copied;
+    let saved = false, auditError = false;
+    try {
+      const pending = replacement
+        ? [...new Map([...(candidate.audit || []), ...(db.audit || [])].map((entry) => [entry.id, entry])).values()]
+        : candidate.audit || [];
+      candidate.audit = pending.filter((entry) => !copied.has(entry.id));
+      if (replacement) {
+        candidate.meta.auditRetentionDays = retentionDays(db.meta.auditRetentionDays);
+        candidate.meta.auditRestoreId ||= db.meta.auditRestoreId;
+      }
+      candidate.meta.rev = (db.meta.rev || 0) + 1;
+      recordAudit(candidate, JSON.parse(snap.current), actor, label, { system, replacement: !!replacement });
+      saved = write(candidate);
+    } catch { auditError = true; }
+    if (!saved) {
+      candidate.audit = previousAudit;
+      candidate.meta.rev = previousRev;
+      if (candidate !== db) setVer((v) => v + 1);
       const rolledBack = replacement || scoped || reload();
       if (!rolledBack) setUnsaved(true);
-      toast('Không lưu được dữ liệu (bộ nhớ trình duyệt đầy hoặc bị chặn). ' + (rolledBack ? 'Thao tác vừa rồi đã được hoàn tác.' : 'Thay đổi chỉ tồn tại tạm thời – hãy bấm “Sao lưu dữ liệu”.'), 'err'); return false;
+      const reason = auditError ? 'Không tạo được nhật ký cho thao tác.' : 'Không lưu được dữ liệu (bộ nhớ trình duyệt đầy hoặc bị chặn).';
+      toast(reason + (rolledBack ? ' Thao tác vừa rồi đã được hoàn tác.' : ' Thay đổi chỉ tồn tại tạm thời – hãy bấm “Sao lưu dữ liệu”.'), 'err');
+      return false;
     }
+    copied.clear();
     if (replacement) replaceDb(candidate);
     else {
       if (candidate !== db) Object.assign(db, candidate);
@@ -188,6 +264,13 @@ function LoadedStore({ boot, children }) {
     try { const r = fn(); if (!commit((typeof r === 'string' ? r : okMsg) || 'Thao tác')) return false; toast(typeof r === 'string' ? r : okMsg || 'Thành công', 'ok'); if (celebrate) confetti(); return true; }
     catch (e) { toast(e.message, 'err'); return false; }
   }, [commit, toast]);
+  const setAuditRetention = useCallback((days) => {
+    if (!isSystemManager(userRef.current) || !AUDIT_RETENTION.includes(days)) return false;
+    return act(() => {
+      db.meta.auditRetentionDays = days;
+      return 'Đã đổi thời hạn lưu nhật ký';
+    });
+  }, [act, db]);
   const setUser = useCallback((u) => {
     userRef.current = u;
     if (!u) setModal(null); // đăng xuất thì đóng mọi hộp thoại đang mở
@@ -199,26 +282,53 @@ function LoadedStore({ boot, children }) {
     if (commit('Khôi phục dữ liệu demo', { replacement: fresh })) toast('Đã khôi phục dữ liệu demo', 'ok');
   }, [commit, toast]);
 
-  const exportData = useCallback(() => {
-    if (!isSystemManager(userRef.current)) return;
-    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }), a = document.createElement('a');
-    a.href = URL.createObjectURL(blob); a.download = `abc-english-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(a.href);
-    try { localStorage.setItem(BKEY, String(Date.now())); } catch { /* bỏ qua */ } setBackupAge(0);
-  }, [db]);
+  const exportData = useCallback(async () => {
+    const actor = userRef.current;
+    if (!isSystemManager(actor)) return;
+    try {
+      const payload = await backupPayload(JSON.stringify(db));
+      if (userRef.current?.id !== actor.id || !isSystemManager(userRef.current)) return;
+      const partial = Backup.isPartial(payload);
+      const blob = new Blob([payload], { type: 'application/json' }), a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `abc-english-backup-${new Date().toISOString().slice(0, 10)}${partial ? '-nghiep-vu' : ''}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      if (partial) toast(Backup.PARTIAL_NOTICE, 'info');
+      else {
+        try { localStorage.setItem(BKEY, String(Date.now())); } catch { /* Tệp đã được tạo. */ }
+        setBackupAge(0);
+      }
+    } catch (e) { toast('Không tạo được bản sao lưu đầy đủ. ' + e.message, 'err'); }
+  }, [db, toast]);
   const applyBackup = useCallback(async (json, label, requireSnapshot) => {
     const actor = userRef.current;
     if (!isSystemManager(actor)) return false;
     const revision = db.meta.rev || 0;
     const candidate = validateBackup(JSON.parse(json));
+    const archive = backupAuditEntries(candidate), partial = candidate.auditIncomplete === true;
+    delete candidate.auditArchive;
+    delete candidate.auditIncomplete;
+    delete candidate.meta.auditRestoreId;
     R.syncAuto(candidate);
     R.prepareDefaultBranchManagers(candidate);
-    try { await Backup.snapshots.add(JSON.stringify(db), 'Trước khi khôi phục'); }
-    catch (e) { if (requireSnapshot) throw e; }
-    if (userRef.current?.id !== actor.id || !isSystemManager(userRef.current)) return false;
-    if ((db.meta.rev || 0) !== revision) throw new Error('Dữ liệu vừa thay đổi trong lúc chuẩn bị khôi phục. Vui lòng thử lại.');
-    if (!commit(label, { replacement: candidate })) return false;
-    toast(label, 'ok');
-    return true;
+    try { await Backup.snapshots.add(await backupPayload(JSON.stringify(db)), 'Trước khi khôi phục'); }
+    catch (e) { if (requireSnapshot || archive.length) throw e; }
+    let restoreId, saved = false;
+    try {
+      if (archive.length) {
+        restoreId = crypto.randomUUID();
+        await stageAuditRestore(restoreId, archive);
+        candidate.meta.auditRestoreId = restoreId;
+      }
+      if (userRef.current?.id !== actor.id || !isSystemManager(userRef.current)) return false;
+      if ((db.meta.rev || 0) !== revision) throw new Error('Dữ liệu vừa thay đổi trong lúc chuẩn bị khôi phục. Vui lòng thử lại.');
+      saved = commit(label, { replacement: candidate });
+      if (saved) toast(partial ? label + '. Tệp có dữ liệu nghiệp vụ và các mục nhật ký chờ lưu.' : label, partial ? 'info' : 'ok');
+      return saved;
+    } finally {
+      if (restoreId && !saved) await discardAuditRestore(restoreId).catch(() => {});
+    }
   }, [db, commit, toast]);
   const importData = useCallback(async (file) => {
     const actor = userRef.current;
@@ -234,6 +344,7 @@ function LoadedStore({ boot, children }) {
     if (!isSystemManager(userRef.current)) return;
     const r = await runAuto(JSON.stringify(db), true);
     if (r.error) toast(r.error, 'err');
+    else if (r.warning) toast(r.warning, 'info');
     else if (r.folder?.retainedNewer) toast(`Đã giữ bản mới hơn trong thư mục (${r.folder.file}).`, 'ok');
     else toast(r.folder ? `Đã sao lưu vào thư mục (${r.folder.file})` : 'Đã lưu bản chụp trong trình duyệt', 'ok');
   }, [db, runAuto, toast]);
@@ -244,7 +355,7 @@ function LoadedStore({ boot, children }) {
       const r = await runAuto(JSON.stringify(db), true);
       const msg = r.folder?.retainedNewer ? 'Đã chọn thư mục và giữ bản sao lưu mới hơn'
         : r.folder ? `Đã chọn thư mục và ghi bản sao lưu (${r.folder.file})` : 'Đã chọn thư mục sao lưu';
-      toast(r.error || msg, r.error ? 'err' : 'ok');
+      toast(r.error || r.warning || msg, r.error ? 'err' : r.warning ? 'info' : 'ok');
     }
     catch (e) { if (e && e.name !== 'AbortError') toast(e.message || 'Không chọn được thư mục.', 'err'); }
   }, [db, runAuto, toast]);
@@ -260,8 +371,8 @@ function LoadedStore({ boot, children }) {
     } catch (e) { toast(e.message || 'Không khôi phục được.', 'err'); }
     return false;
   }, [applyBackup, refreshBk, toast]);
-  const value = useMemo(() => ({ bk, backupNow, pickFolder, regrantFolder, forgetFolder, restoreJson, refreshBk, db: visibleDb, ver, user, setUser, commit, toast, act, reset, exportData, importData, modal, openModal: setModal, closeModal: () => setModal(null) }),
-    [bk, backupNow, pickFolder, regrantFolder, forgetFolder, restoreJson, refreshBk, visibleDb, ver, user, setUser, commit, toast, act, reset, exportData, importData, modal]);
+  const value = useMemo(() => ({ bk, backupNow, pickFolder, regrantFolder, forgetFolder, restoreJson, refreshBk, db: visibleDb, ver, user, setUser, commit, toast, act, reset, exportData, importData, modal, auditUnavailable, setAuditRetention, openModal: setModal, closeModal: () => setModal(null) }),
+    [bk, backupNow, pickFolder, regrantFolder, forgetFolder, restoreJson, refreshBk, visibleDb, ver, user, setUser, commit, toast, act, reset, exportData, importData, modal, auditUnavailable, setAuditRetention]);
   return (
     <Ctx.Provider value={value}>
       {unsaved && <div className="fixed inset-x-0 top-0 z-[98] flex flex-wrap items-center justify-center gap-3 bg-red-600 px-4 py-2 text-sm font-semibold text-white">⚠️ Dữ liệu CHƯA được lưu vào trình duyệt – có thể mất khi tải lại trang. {isSystemManager(user) ? <button onClick={exportData} className="rounded-none bg-white px-3 py-1 text-red-700">Sao lưu dữ liệu</button> : 'Liên hệ quản lý toàn hệ thống để sao lưu.'}</div>}

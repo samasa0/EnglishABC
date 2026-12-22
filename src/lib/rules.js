@@ -86,7 +86,7 @@ R.atomic = (db, fn) => { // lỗi giữa chừng => khôi phục nguyên trạng
   }
 };
 R.paid = (db, eid) => db.payments.filter((p) => p.enrollmentId === eid && !p.voided).reduce((s, p) => s + p.amount, 0);
-R.migrate = (db) => { ['ledger', 'audit', 'expenses', 'remindLog', 'assistants'].forEach((k) => { if (!Array.isArray(db[k])) db[k] = []; }); return db; }; // bảng thêm về sau
+R.migrate = (db) => { ['ledger', 'audit', 'expenses', 'remindLog', 'assistants', 'placements'].forEach((k) => { if (!Array.isArray(db[k])) db[k] = []; }); return db; }; // bảng thêm về sau
 /* Mọi thay đổi số dư học viên đều ghi vào sổ số dư (ledger) để có lịch sử */
 R._balance = (db, studentId, delta, type, note, by, ref, branchId) => {
   const st = R.must(db, 'students', studentId, 'học viên'); R.migrate(db);
@@ -145,12 +145,16 @@ R._dropClassRequests = (db, classId, why, { unheldOnly = false } = {}) => {
 };
 const expiredMakeup = (db, r, today, target = R.by(db, 'sessions', r.data?.targetSessionId)) => r.type === 'makeup'
   && !!target && target.date < today && !r.data.done && !db.attendance.some((a) => a.makeupReq === r.id);
+R.reservesMakeupSeat = (db, request, session, today = U.today()) =>
+  request.type === 'makeup' && request.data?.targetSessionId === session.id && !request.data.done
+  && ['Chờ duyệt', 'Đã duyệt'].includes(request.status) && !expiredMakeup(db, request, today, session);
+
 R.seatsNeeded = (db, session, regular, excludeRequest, excludeEnrollmentId) => {
   const today = U.today();
-  return regular + db.requests.filter((r) => r.type === 'makeup' && r.id !== excludeRequest
+  const visible = db.requests.filter((r) => r.id !== excludeRequest
     && (!excludeEnrollmentId || r.data?.enrollmentId !== excludeEnrollmentId)
-    && ['Chờ duyệt', 'Đã duyệt'].includes(r.status) && !r.data?.done && r.data?.targetSessionId === session.id
-    && !expiredMakeup(db, r, today, session)).length;
+    && R.reservesMakeupSeat(db, r, session, today)).length;
+  return regular + visible + (db.externalMakeupSeats?.[session.id] || 0);
 };
 R.hasExitSettlement = (e) => ['Đã hủy', 'Đã chuyển lớp', 'Bảo lưu'].includes(e?.status) && Number.isSafeInteger(e.settledFee) && e.settledFee >= 0;
 R.canCollect = (e) => R.COLLECTIBLE.includes(e?.status) || R.hasExitSettlement(e);
@@ -248,7 +252,7 @@ const checkClassRoomCapacity = (db, classId, max, roomId) => {
 R.createClass = (db, u, p) => { R.need(u, 'klass'); return R.atomic(db, () => {
   const course = R.must(db, 'courses', p.courseId, 'khóa học'), br = R.must(db, 'branches', p.branchId, 'chi nhánh'), term = R.must(db, 'terms', p.termId, 'đợt đào tạo');
   const maxStudents = parseClassMax(p.maxStudents, CFG.maxStudents);
-  const c = { id: U.id('cl'), code: classCode(db, course, br, term, null), courseId: course.id, branchId: br.id, termId: term.id, maxStudents, status: 'Nháp', weekdays: [], start: '', end: '', roomId: '', teacherId: '', startDate: '' };
+  const c = { id: U.id('cl'), createdAt: new Date().toISOString(), code: classCode(db, course, br, term, null), courseId: course.id, branchId: br.id, termId: term.id, maxStudents, status: 'Nháp', weekdays: [], start: '', end: '', roomId: '', teacherId: '', startDate: '' };
   db.classes.push(c); return c;
 }); };
 
@@ -301,7 +305,10 @@ R.openRegistration = (db, u, classId) => { R.need(u, 'klass');
   const first = R.sessions(db, classId)[0];
   if (!first) fail('Phải xếp lịch học trước khi mở đăng ký.');
   checkTermStart(R.by(db, 'terms', c.termId), first.date);
-  c.status = 'Mở đăng ký'; return c; };
+  c.status = 'Mở đăng ký';
+  c.registrationOpenedAt = new Date().toISOString();
+  return c;
+};
 
 R.confirmOpen = (db, u, classId) => { R.need(u, 'klass'); return R.atomic(db, () => {
   const c = R.must(db, 'classes', classId, 'lớp');
@@ -314,7 +321,9 @@ R.confirmOpen = (db, u, classId) => { R.need(u, 'klass'); return R.atomic(db, ()
   if (n < minNeed) fail(`Chưa đủ sĩ số tối thiểu: ${n}/${minNeed} học viên đã xác nhận (đóng ≥ ${CFG.minPaidPct * 100}% học phí).`);
   const cf = sessions.flatMap((s) => R.resourceConflicts(db, [s], s.roomId, s.teacherId, classId));
   if (cf.length) fail('Không thể mở lớp: ' + cf[0] + '.');
-  c.status = 'Đang học'; return c;
+  c.status = 'Đang học';
+  c.openedAt = new Date().toISOString();
+  return c;
 }); };
 
 R.finishClass = (db, u, classId, reason) => { R.need(u, 'klass'); return R.atomic(db, () => {
@@ -630,6 +639,19 @@ R._enroll = (db, studentId, classId, { leadId, renewFrom } = {}) => {
   db.enrollments.push(e); return e;
 };
 R.enroll = (db, u, studentId, classId, options) => { R.need(u, 'enroll'); return R.atomic(db, () => R._enroll(db, studentId, classId, options)); };
+R.enrollMany = (db, u, classId, studentIds) => {
+  R.need(u, 'enroll');
+  if (!Array.isArray(studentIds) || !studentIds.length) fail('Chọn ít nhất một học viên để đăng ký.');
+  if (new Set(studentIds).size !== studentIds.length) fail('Danh sách đăng ký có học viên bị lặp.');
+  return R.atomic(db, () => studentIds.map((id) => {
+    const student = R.must(db, 'students', id, 'học viên');
+    try { return R._enroll(db, id, classId); }
+    catch (e) {
+      if (!(e instanceof RuleError)) throw e;
+      fail(`${student.name} (${student.code}) – ${e.message}`);
+    }
+  }));
+};
 
 R.refresh = (db, e) => {
   if (e.status === 'Chờ đóng phí' && R.paid(db, e.id) >= e.fee * CFG.minPaidPct) {
@@ -804,7 +826,7 @@ R.createRequest = (db, u, type, data, reason) => { R.need(u, 'request'); return 
     for (const r of db.requests) if (r.data?.enrollmentId === data.enrollmentId
       && ['Chờ duyệt', 'Đã duyệt'].includes(r.status) && expiredMakeup(db, r, today)) closeExpiredMakeup(r);
   }
-  if (EXIT_TYPES.includes(type) && db.requests.some((x) => EXIT_TYPES.includes(x.type) && x.status === 'Chờ duyệt' && x.data.enrollmentId === data.enrollmentId)) fail('Đăng ký này đã có một yêu cầu bảo lưu/chuyển lớp/hủy đang chờ duyệt.');
+  if (EXIT_TYPES.includes(type) && R.pendingExitRequests(db).has(data.enrollmentId)) fail('Đăng ký này đã có một yêu cầu bảo lưu/chuyển lớp/hủy đang chờ duyệt.');
   if (db.requests.some((x) => x.type === type && x.status === 'Chờ duyệt' && x.data.enrollmentId === data.enrollmentId && (type !== 'makeup' || x.data.missedSessionId === data.missedSessionId))) fail('Đã có yêu cầu cùng loại đang chờ duyệt.');
   if (!String(reason || '').trim()) fail('Vui lòng nhập lý do.');
   const e = R.by(db, 'enrollments', data.enrollmentId);
@@ -848,9 +870,14 @@ R.rvStatus = (rv) => (rv.status === 'Đang bảo lưu' && rv.expires < U.today()
 R.syncExpiry = (db) => { let n = 0; for (const rv of db.reservations) { const s = R.rvStatus(rv); if (s !== rv.status) { rv.status = s; n++; } } return n; };
 
 /* Giữ chỗ hết hạn: đăng ký chưa đủ mức xác nhận ở lớp chưa khai giảng quá CFG.holdDays ngày thì tự hủy, tiền đã đóng (nếu có) vào số dư */
-const holdExpired = (db, e, today) => e.status === 'Chờ đóng phí' && e.fee > 0
-  && R.by(db, 'classes', e.classId)?.status === 'Mở đăng ký'
-  && U.addDays(e.createdAt || today, CFG.holdDays) < today;
+R.holdDeadline = (db, e) => {
+  if (e?.status !== 'Chờ đóng phí' || !(e.fee > 0) || R.by(db, 'classes', e.classId)?.status !== 'Mở đăng ký') return '';
+  return typeof e.createdAt === 'string' && validIso(e.createdAt) ? U.addDays(e.createdAt, CFG.holdDays) : '';
+};
+const holdExpired = (db, e, today) => {
+  const deadline = R.holdDeadline(db, e);
+  return !!deadline && deadline < today;
+};
 const checkHold = (db, e) => { if (holdExpired(db, e, U.today())) fail('Đăng ký đã quá hạn giữ chỗ. Vui lòng kiểm tra số dư và ghi danh lại.'); };
 R.expireHolds = (db, classId) => {
   let n = 0; const today = U.today();
@@ -1114,15 +1141,66 @@ R.setPlan = (db, u, eid, items) => { R.need(u, 'pay'); return R.atomic(db, () =>
   if (sum !== e.fee) fail(`Tổng các đợt (${U.vnd(sum)}) phải bằng học phí (${U.vnd(e.fee)}), đang ${sum > e.fee ? 'thừa' : 'thiếu'} ${U.vnd(Math.abs(sum - e.fee))}.`);
   e.plan = plan; return `Đã lập kế hoạch ${plan.length} đợt cho ${R.by(db, 'students', e.studentId).name}`;
 }); };
-R.planStatus = (db, e, today = U.today()) => {
+R.planStatus = (db, e, today = U.today(), paid = R.paid(db, e.id)) => {
   if (R.hasExitSettlement(e) || !e.plan || !e.plan.length) return [];
-  const paid = R.paid(db, e.id); let cum = 0;
+  let cum = 0;
   return e.plan.map((x, i) => { cum += x.amount; const short = Math.max(0, Math.min(x.amount, cum - paid)), state = short === 0 ? 'Đã đóng' : x.due < today ? 'Quá hạn' : x.due <= U.addDays(today, 3) ? 'Sắp đến hạn' : 'Chưa đến hạn'; return { no: i + 1, ...x, cum, short, state }; });
 };
+R.receivables = (db, today = U.today()) => {
+  const classes = new Map(db.classes.map((c) => [c.id, c]));
+  const paidByEnrollment = new Map();
+  for (const p of db.payments) {
+    if (!p.voided) paidByEnrollment.set(p.enrollmentId, (paidByEnrollment.get(p.enrollmentId) || 0) + p.amount);
+  }
+  return db.enrollments.flatMap((e) => {
+    if (!R.canCollect(e)) return [];
+    const cls = classes.get(e.classId), paid = paidByEnrollment.get(e.id) || 0;
+    const due = Math.max(0, R.feeToCollect(e) - paid);
+    if (!cls || cls.status === 'Đã hủy' || !due) return [];
+    return [{ e, cls, paid, due, plan: R.planStatus(db, e, today, paid), recruiting: cls.status === 'Mở đăng ký' }];
+  });
+};
+R.savePlacementRequest = (db, user, data) => {
+  R.need(user, 'enroll');
+  const { studentId, branchId, courseId, termId, ownerId, from = '', to = '' } = data;
+  const student = R.must(db, 'students', studentId, 'học viên');
+  if (student.status !== 'Hoạt động') fail('Học viên đã ngừng hoạt động.');
+  R.must(db, 'branches', branchId, 'chi nhánh');
+  R.must(db, 'courses', courseId, 'khóa học');
+  R.must(db, 'terms', termId, 'đợt đào tạo');
+  if (branchOfManager(user) && branchOfManager(user) !== branchId) fail('Chi nhánh nằm ngoài phạm vi quản lý.');
+  const owner = (db.leadStaff || db.users).find((u) => u.id === ownerId);
+  if (!owner || owner.pendingSetup || !R.can(owner, 'enroll') || (branchOfManager(owner) && branchOfManager(owner) !== branchId)) fail('Nhân viên phụ trách không hợp lệ.');
+  const days = [...new Set(data.days || [])];
+  if (days.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) fail('Thứ trong tuần không hợp lệ.');
+  if ((from || to) && (!/^([01]\d|2[0-3]):[0-5]\d$/.test(from) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(to) || from >= to)) fail('Khung giờ phải có giờ bắt đầu và giờ kết thúc hợp lệ.');
+  const same = (row) => row.studentId === studentId && row.branchId === branchId && row.courseId === courseId && row.termId === termId;
+  if ((db.placements || []).some((row) => !row.closedAt && row.id !== data.id && same(row))) fail('Đã có nguyện vọng cho học viên, khóa học, chi nhánh và đợt này.');
+  const changes = { studentId, branchId, courseId, termId, ownerId, days, from, to, note: String(data.note || '').trim() };
+  if (data.id) {
+    const current = R.must(db, 'placements', data.id, 'nguyện vọng');
+    if (current.closedAt || !same(current)) fail('Nguyện vọng đã đóng hoặc thông tin khóa, đợt, chi nhánh đã thay đổi.');
+    Object.assign(current, changes);
+  } else {
+    (db.placements ??= []).push({ id: U.id('xp'), ...changes, createdAt: U.today() });
+  }
+  return 'Đã lưu nguyện vọng xếp lớp';
+};
+R.closePlacement = (db, user, id) => {
+  R.need(user, 'enroll');
+  const row = R.must(db, 'placements', id, 'nguyện vọng');
+  if (row.closedAt || (branchOfManager(user) && branchOfManager(user) !== row.branchId)) fail('Không thể đóng nguyện vọng này.');
+  row.closedAt = U.today();
+  return 'Đã đóng nguyện vọng xếp lớp';
+};
+R.pendingExitRequests = (db) => new Map([
+  ...(db.blockedExits || []).map((id) => [id, { external: true }]),
+  ...db.requests.filter((r) => r.status === 'Chờ duyệt' && EXIT_TYPES.includes(r.type)).map((r) => [r.data.enrollmentId, r])
+]);
+
 /* Danh sách đợt cần nhắc (quá hạn hoặc đến hạn trong 3 ngày) */
 R.installmentAlerts = (db, today = U.today()) => {
-  const out = [];
-  for (const e of db.enrollments) { if (!R.COLLECTIBLE.includes(e.status)) continue; for (const x of R.planStatus(db, e, today)) if (x.state === 'Quá hạn' || x.state === 'Sắp đến hạn') out.push({ e, ...x }); }
+  const out = R.receivables(db, today).flatMap(({ e, plan }) => plan.filter((x) => ['Quá hạn', 'Sắp đến hạn'].includes(x.state)).map((x) => ({ e, ...x })));
   return out.sort((a, b) => a.due.localeCompare(b.due));
 };
 
@@ -1191,7 +1269,7 @@ R.todo = (db, u, today = U.today()) => {
   if (mgr) {
     const aw = db.sessions.filter((s) => s.held && !s.confirm && ['Đang học', 'Kết thúc'].includes(clsOf(s.classId).status));
     add({ key: 'conf', tone: 'amber', icon: 'calendar-check', count: aw.length, title: 'Ca chờ chấm công', sub: 'Đã điểm danh, chờ duyệt', href: '#/app/timekeeping' });
-    add({ key: 'req', tone: 'amber', icon: 'envelope-open-text', count: db.requests.filter((r) => r.status === 'Chờ duyệt').length, title: 'Đơn chờ duyệt', sub: 'Bảo lưu, chuyển lớp, học bù', href: '#/app/requests' });
+    add({ key: 'req', tone: 'amber', icon: 'envelope-open-text', count: db.requests.filter((r) => r.status === 'Chờ duyệt').length, title: 'Đơn chờ duyệt', sub: 'Bảo lưu, chuyển lớp, học bù, hủy đăng ký', href: '#/app/requests?status=' + encodeURIComponent('Chờ duyệt') });
   }
   // --- lớp sắp khai giảng ---
   if (mgr || role === 'enroll') {
@@ -1200,12 +1278,15 @@ R.todo = (db, u, today = U.today()) => {
       const n = R.confirmed(db, c.id).length, minNeed = R.classMin(c), days = Math.round((U.parse(c.startDate) - U.parse(today)) / 864e5);
       if (n < minNeed && days <= 14) low.push({ c, n, minNeed, days }); else if (n >= minNeed && mgr) ready.push(c);
     }
-    add({ key: 'low', tone: low.some((x) => x.days <= 7) ? 'rose' : 'amber', icon: 'users', count: low.length, title: 'Lớp sắp mở thiếu sĩ số', sub: 'Chưa đủ sĩ số tối thiểu để khai giảng', href: low[0] ? `#/app/class/${low[0].c.id}` : '#/app/classes',
+    add({ key: 'low', tone: low.some((x) => x.days <= 7) ? 'rose' : 'amber', icon: 'users', count: low.length, title: 'Lớp sắp mở thiếu sĩ số', sub: 'Chưa đủ sĩ số tối thiểu để khai giảng', href: '#/app/classes?view=shortage',
       items: lines(low.sort((a, b) => a.days - b.days)).map((x) => ({ text: `${x.c.code}: ${x.n}/${x.minNeed} HV · ${x.days < 0 ? `quá ${-x.days} ngày` : x.days === 0 ? 'khai giảng hôm nay' : `còn ${x.days} ngày`}`, href: `#/app/class/${x.c.id}` })) });
     add({ key: 'ready', tone: 'sky', icon: 'circle-check', count: ready.length, title: 'Lớp đủ sĩ số mở', sub: 'Sẵn sàng xác nhận mở lớp', href: ready[0] ? `#/app/class/${ready[0].id}` : '#/app/classes', items: lines(ready).map((c) => ({ text: c.code, href: `#/app/class/${c.id}` })) });
-    const holds = db.enrollments.filter((e) => e.status === 'Chờ đóng phí' && clsOf(e.classId).status === 'Mở đăng ký' && U.addDays(e.createdAt || today, CFG.holdDays) <= U.addDays(today, 2)).sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
-    add({ key: 'hold', tone: 'amber', icon: 'hourglass-half', count: holds.length, title: 'Giữ chỗ sắp hết hạn', sub: `Quá ${CFG.holdDays} ngày chưa đủ ${CFG.minPaidPct * 100}% tự hủy`, href: '#/app/enrollments',
-      items: lines(holds).map((e) => ({ text: `${stOf(e.studentId)} · ${clsOf(e.classId).code} · hạn ${U.dmy(U.addDays(e.createdAt || today, CFG.holdDays))}`, href: '#/app/enrollments' })) });
+    const nearHold = U.addDays(today, 2);
+    const holds = db.enrollments.map((e) => ({ e, deadline: R.holdDeadline(db, e) }))
+      .filter(({ deadline }) => deadline >= today && deadline <= nearHold)
+      .sort((a, b) => a.deadline.localeCompare(b.deadline));
+    add({ key: 'hold', tone: 'amber', icon: 'hourglass-half', count: holds.length, title: 'Giữ chỗ sắp hết hạn', sub: `Quá ${CFG.holdDays} ngày chưa đủ ${CFG.minPaidPct * 100}% tự hủy`, href: '#/app/enrollments?view=hold',
+      items: lines(holds).map(({ e, deadline }) => ({ text: `${stOf(e.studentId)} · ${clsOf(e.classId).code} · hạn ${U.dmy(deadline)}`, href: '#/app/enrollments?enrollment=' + e.id })) });
     const rvs = db.reservations.filter((r) => r.status === 'Đang bảo lưu' && r.expires >= today && r.expires <= U.addDays(today, 14)).sort((a, b) => a.expires.localeCompare(b.expires));
     add({ key: 'rv', tone: 'sky', icon: 'bell', count: rvs.length, title: 'Bảo lưu sắp hết hạn', sub: 'Hạn trong 14 ngày tới', href: '#/app/requests', items: lines(rvs).map((r) => ({ text: `${stOf(r.studentId)} · hạn ${U.dmy(r.expires)}`, href: '#/app/requests' })) });
   }
@@ -1222,12 +1303,12 @@ R.todo = (db, u, today = U.today()) => {
   // --- học phí ---
   if (R.can(u, 'pay') || role === 'enroll') {
     const feeHref = R.can(u, 'pay') ? '#/app/payments' : '#/app/enrollments';
-    const debts = db.enrollments.filter((e) => R.canCollect(e) && R.due(db, e) > 0 && ['Đang học', 'Kết thúc'].includes(clsOf(e.classId).status)).sort((a, b) => R.due(db, b) - R.due(db, a));
+    const debts = R.receivables(db, today).filter(({ cls }) => ['Đang học', 'Kết thúc'].includes(cls.status)).sort((a, b) => b.due - a.due);
     const ins = R.installmentAlerts(db, today), late = ins.filter((x) => x.state === 'Quá hạn');
-    add({ key: 'inst', tone: late.length ? 'rose' : 'amber', icon: 'calendar-days', count: ins.length, title: late.length ? `Đợt học phí quá hạn (${late.length})` : 'Đợt học phí sắp đến hạn', sub: 'Theo kế hoạch chia đợt', href: feeHref,
-      items: lines(ins).map((x) => ({ text: `${stOf(x.e.studentId)} · ${clsOf(x.e.classId).code} · đợt ${x.no} hạn ${U.dmy(x.due)} · còn ${U.vnd(x.short)}`, href: feeHref })) });
-    add({ key: 'debt', tone: debts.some((e) => clsOf(e.classId).status === 'Kết thúc' || e.status === 'Hoàn thành') ? 'rose' : 'amber', icon: 'sack-dollar', count: debts.length, title: `Nợ học phí (${U.vnd(debts.reduce((t, e) => t + R.due(db, e), 0))})`, sub: 'Chưa đóng đủ học phí', href: feeHref,
-      items: lines(debts).map((e) => ({ text: `${stOf(e.studentId)} · ${clsOf(e.classId).code} · còn ${U.vnd(R.due(db, e))}`, href: feeHref })) });
+    add({ key: 'inst', tone: late.length ? 'rose' : 'amber', icon: 'calendar-days', count: ins.length, title: 'Đợt học phí cần theo dõi', sub: `${late.length} quá hạn · ${ins.length - late.length} sắp đến hạn`, href: feeHref + '?view=alerts',
+      items: lines(ins).map((x) => ({ text: `${stOf(x.e.studentId)} · ${clsOf(x.e.classId).code} · đợt ${x.no} hạn ${U.dmy(x.due)} · còn ${U.vnd(x.short)}`, href: feeHref + '?enrollment=' + x.e.id })) });
+    add({ key: 'debt', tone: debts.some(({ e, cls }) => cls.status === 'Kết thúc' || e.status === 'Hoàn thành') ? 'rose' : 'amber', icon: 'sack-dollar', count: debts.length, title: `Nợ học phí (${U.vnd(debts.reduce((sum, row) => sum + row.due, 0))})`, sub: 'Công nợ lớp đang học và lớp đã kết thúc', href: feeHref + '?view=training',
+      items: lines(debts).map(({ e, cls, due }) => ({ text: `${stOf(e.studentId)} · ${cls.code} · còn ${U.vnd(due)}`, href: feeHref + '?enrollment=' + e.id })) });
   }
   // --- học viên nghỉ liên tiếp ---
   if (mgr || role === 'enroll' || role === 'teacher') {
@@ -1506,8 +1587,8 @@ const hasNestedRef = (val, id) => {
   if (Array.isArray(val)) return val.some((item) => hasNestedRef(item, id));
   return Object.entries(val).some(([key, v]) => (key.endsWith('Id') && v === id) || (v && typeof v === 'object' && hasNestedRef(v, id)));
 };
-const REF_LABELS = { users: 'Tài khoản', branches: 'Chi nhánh', rooms: 'Phòng học', courses: 'Khóa học', terms: 'Đợt đào tạo', teachers: 'Giáo viên', assistants: 'Trợ giảng', students: 'Học viên', classes: 'Lớp học', sessions: 'Buổi học', enrollments: 'Đăng ký học', payments: 'Phiếu thu', attendance: 'Điểm danh', requests: 'Yêu cầu học vụ', reservations: 'Bảo lưu', leads: 'Tư vấn', ledger: 'Sổ số dư', expenses: 'Khoản chi', remindLog: 'Nhắc học viên' };
-R.usedBy = (db, col, id) => Object.keys(db).filter((k) => k !== col && k !== 'audit' && Array.isArray(db[k])
+const REF_LABELS = { users: 'Tài khoản', branches: 'Chi nhánh', rooms: 'Phòng học', courses: 'Khóa học', terms: 'Đợt đào tạo', teachers: 'Giáo viên', assistants: 'Trợ giảng', students: 'Học viên', classes: 'Lớp học', sessions: 'Buổi học', enrollments: 'Đăng ký học', payments: 'Phiếu thu', attendance: 'Điểm danh', requests: 'Yêu cầu học vụ', reservations: 'Bảo lưu', leads: 'Tư vấn', ledger: 'Sổ số dư', expenses: 'Khoản chi', remindLog: 'Nhắc học viên', placements: 'Nguyện vọng xếp lớp' };
+R.usedBy = (db, col, id) => Object.keys(db).filter((k) => k !== col && !['audit', 'placements'].includes(k) && Array.isArray(db[k])
   && db[k].some((x) => !(k === 'expenses' && x?.voided) && hasNestedRef(x, id)));
 R.isUsed = (db, col, id) => R.usedBy(db, col, id).length > 0;
 R.deleteMaster = (db, u, col, id) => {
@@ -1518,7 +1599,7 @@ R.deleteMaster = (db, u, col, id) => {
     if (col === 'students' && (item.balance || 0) > 0) fail('Học viên vẫn còn số dư học phí nên không thể xóa.');
     const refs = R.usedBy(db, col, id);
     if (refs.length) {
-      if (col === 'students') fail('Học viên đã có dữ liệu đăng ký – hãy đặt trạng thái "Ngừng" thay vì xóa.');
+      if (col === 'students') fail('Học viên đã có dữ liệu liên quan – hãy đặt trạng thái "Ngừng" thay vì xóa.');
       const names = refs.map((k) => REF_LABELS[k] || k).join(', ');
       fail(`Mục này đang được sử dụng (${names}) nên không thể xóa.`);
     }
@@ -1534,13 +1615,17 @@ R.report = (db, { termId, from, to } = {}) => {
   const uniq = (ens) => new Set(ens.map((e) => e.studentId)).size;
   const activeClassIds = new Set(db.classes.filter((c) => c.status === 'Đang học' && okClass(c)).map((c) => c.id));
   const active = db.enrollments.filter((e) => e.status === 'Đã xác nhận' && activeClassIds.has(e.classId));
+  const receivables = new Map();
+  for (const { cls, due } of R.receivables(db)) {
+    if (okClass(cls)) receivables.set(cls.branchId, (receivables.get(cls.branchId) || 0) + due);
+  }
   const byBranch = db.branches.map((b) => {
     const cls = db.classes.filter((c) => c.branchId === b.id && okClass(c));
     const ids = new Set(cls.map((c) => c.id));
     const registered = db.enrollments.filter((e) => ids.has(e.classId));
     const ens = registered.filter((e) => LIVE.includes(e.status));
     const revenue = db.payments.filter((p) => p.type === 'Thu' && !p.voided && inRange(p.date) && (() => { const c = classOf(p.enrollmentId); return c && c.branchId === b.id && (!termId || c.termId === termId); })()).reduce((s, p) => s + p.amount, 0);
-    const receivable = registered.filter(R.canCollect).reduce((s, e) => s + R.due(db, e), 0);
+    const receivable = receivables.get(b.id) || 0;
     return { b, classes: cls.length, running: cls.filter((c) => c.status === 'Đang học').length, students: ens.length, uniqueStudents: uniq(ens), revenue, receivable };
   });
   const byCourse = db.courses.map((co) => {
@@ -1668,11 +1753,12 @@ R.reminders = (db, { center = 'Trung tâm tiếng Anh ABC', hotline = '' } = {},
   const who = (st) => (st.parentName ? `Kính gửi anh/chị ${st.parentName}` : `Chào ${st.name}`);
   const of = (st) => (st.parentName ? `học viên ${st.name}` : 'bạn');
   const push = (type, key, e, text) => { const st = R.by(db, 'students', e.studentId) || {}; const log = db.remindLog.find((x) => x.key === key); out.push({ type, key, e, st, phone: st.parentPhone || st.phone || '', to: st.parentPhone ? `PH ${st.parentName || ''}`.trim() : 'Học viên', text, done: log || null }); };
-  for (const x of R.installmentAlerts(db, today)) {
+  const alerts = R.installmentAlerts(db, today);
+  for (const x of alerts) {
     const c = cls(x.e.classId), st = R.by(db, 'students', x.e.studentId) || {};
     push('fee', `fee:${x.e.id}:${x.no}:${x.due}`, x.e, `${who(st)}, ${center} xin nhắc: đợt ${x.no} học phí lớp ${c.code} của ${of(st)} ${x.state === 'Quá hạn' ? 'đã quá hạn' : 'sắp đến hạn'} ngày ${U.dmy(x.due)}, số tiền còn lại ${U.vnd(x.short)}. Anh/chị có thể đóng tại quầy hoặc chuyển khoản. Xin cảm ơn! ${sign}`);
   }
-  const planned = new Set(R.installmentAlerts(db, today).map((x) => x.e.id));
+  const planned = new Set(alerts.map((x) => x.e.id));
   for (const e of db.enrollments) {
     const c = cls(e.classId), st = R.by(db, 'students', e.studentId) || {};
     const settled = R.hasExitSettlement(e), due = R.due(db, e);
@@ -1711,6 +1797,8 @@ R.reminders = (db, { center = 'Trung tâm tiếng Anh ABC', hotline = '' } = {},
 R.markReminded = (db, u, key, channel) => { R.need(u, 'remind'); return R.atomic(db, () => {
   R.migrate(db); if (!key) fail('Thiếu mã nhắc.');
   if (!['Zalo', 'SMS', 'Điện thoại', 'Khác'].includes(channel)) fail('Kênh gửi không hợp lệ.');
+  const [type, enrollmentId] = key.split(':');
+  if (['fee', 'debt', 'start'].includes(type) && R.pendingExitRequests(db).get(enrollmentId)?.type === 'cancel') fail('Đăng ký đang chờ duyệt hủy. Tạm dừng nhắc học phí và khai giảng.');
   db.remindLog = db.remindLog.filter((x) => x.key !== key); db.remindLog.push({ key, channel, by: u.name, date: U.today() });
   if (db.remindLog.length > 3000) db.remindLog.splice(0, db.remindLog.length - 3000);
   return 'Đã đánh dấu đã nhắc';

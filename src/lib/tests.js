@@ -1,6 +1,6 @@
 import { R, U, CFG, RuleError } from './rules.js';
 import { Seed } from './seed.js';
-import { recordAudit } from './audit.js';
+import { auditCriteria, matchesAudit, normalizeAudit, recordAudit, recoverLegacyAudit, retentionCutoff, restrictAuditDetails } from './audit.js';
 import { vnWords } from './util.js';
 import { parseLeadRows } from './leads-import.js';
 import { publicData } from './site-data.js';
@@ -8,6 +8,7 @@ import { makeLockout, MAX_USER, MAX_ALL, LOCK_MS, WINDOW_MS } from './lockout.js
 import { canPage, branchOfManager, isSystemManager } from './access.js';
 import { branchView, mergeBranchView } from './branch-db.js';
 import { validateBackup } from './backup-data.js';
+import { enrollmentSeats, listRequests, matchesStudent, newestClasses, pendingCancellationIds, planEnrollmentImport } from './enrollment-tools.js';
 /* tests.js – ca kiểm thử bám theo luật nghiệp vụ (chạy trong trang "Kiểm thử" hoặc bằng node run-tests.js).
  * Mỗi ca chạy trên một CSDL mới, không ảnh hưởng dữ liệu thật. */
 const Tests = (() => {
@@ -50,6 +51,131 @@ const Tests = (() => {
   };
 
   const cases = [
+    ['CLASS-ORDER', 'Lớp vừa tạo và lớp vừa mở đăng ký lên đầu danh sách, có hỗ trợ lớp cũ', () => {
+      const db = fresh();
+      const draft = withDate('2026-10-01', () => mkClass(db, { open: false }));
+      const newer = withDate('2026-10-02', () => R.createClass(db, S, { courseId: 'co2', branchId: 'br1', termId: db.terms[1].id }));
+      const legacy = { id: 'legacy', status: 'Mở đăng ký' };
+      eq(newestClasses([legacy, ...db.classes])[0].id, newer.id);
+      withDate('2026-10-03', () => R.openRegistration(db, S, draft.id));
+      eq(newestClasses([...db.classes, legacy])[0].id, draft.id);
+      eq(newestClasses(db.classes)[0].registrationOpenedAt > newer.createdAt, true);
+      fill(db, draft, CFG.minStudents);
+      withDate('2026-10-05', () => R.confirmOpen(db, S, draft.id));
+      eq(newestClasses([{ id: 'between', status: 'Mở đăng ký', registrationOpenedAt: '2026-10-04T12:00:00.000Z' }, ...db.classes])[0].id, draft.id);
+      eq(db.classes[0].id, draft.id, 'Không đổi thứ tự dữ liệu gốc');
+    }],
+    ['ENROLL-BULK', 'Ghi danh theo nhóm, chặn vượt sĩ số và bảo toàn dữ liệu khi một hồ sơ lỗi', () => {
+      const db = fresh(), c = mkClass(db, { maxStudents: 2 });
+      const ids = ['hv1', 'hv2', 'hv3'];
+      throws(() => R.enrollMany(db, ACC, c.id, ids), /không có quyền/);
+      throws(() => R.enrollMany(db, ENR, c.id, ['hv1', 'hv1']), /bị lặp/);
+      throws(() => R.enrollMany(db, ENR, c.id, ids), /hết chỗ/);
+      eq(db.enrollments.length, 0);
+      eq(enrollmentSeats(db, c), 2);
+      const enrolled = R.enrollMany(db, ENR, c.id, ids.slice(0, 2));
+      eq(enrolled.length, 2);
+      eq(enrolled[0].status, 'Chờ đóng phí');
+      eq(db.payments.length, 0);
+      eq(enrollmentSeats(db, c), 0);
+      throws(() => R.enrollMany(db, ENR, c.id, ids.slice(0, 2)), /đã đăng ký lớp này/);
+      eq(db.enrollments.length, 2);
+    }],
+    ['ENROLL-IMPORT', 'Tìm học viên không dấu và kiểm tra danh sách nhập theo mã, trạng thái và trùng khóa trong đợt', () => {
+      const db = fresh(), c = mkClass(db);
+      const other = mkClass(db, { s: { weekdays: [1, 3], start: '09:00', end: '10:30' } });
+      R.enroll(db, ENR, 'hv2', other.id);
+      const st = R.by(db, 'students', 'hv1'), st2 = R.by(db, 'students', 'hv2'), st3 = R.by(db, 'students', 'hv3');
+      st3.status = 'Ngừng';
+      eq(matchesStudent(st, 'nguyen van an'), true);
+      eq(matchesStudent(st, st.code.toLowerCase()), true);
+      eq(matchesStudent({ phone: '0901 234 567' }, '+84 901 234 567'), true);
+      const plan = planEnrollmentImport(db, c.id, [[], ['Họ tên', 'Mã học viên'], [st.name, st.code.toLowerCase()],
+        ['', st.code], ['', 'HV9999'], [st2.name, st2.code], [st3.name, st3.code], ['Có tên']]);
+      eq(plan.length, 6);
+      eq(plan[0].line, 3);
+      eq(plan[0].student.id, st.id);
+      eq(plan[0].issue, '');
+      eq(plan[1].issue.includes('lặp'), true);
+      eq(plan[2].issue.includes('Không tìm thấy'), true);
+      eq(plan[3].issue.includes('trong đợt này'), true);
+      eq(plan[4].issue.includes('ngừng hoạt động'), true);
+      eq(plan[5].issue.includes('Thiếu mã'), true);
+      eq(db.enrollments.length, 1, 'Xem trước không ghi danh');
+      throws(() => planEnrollmentImport(db, c.id, [['Họ tên'], [st.name]]), /cột Mã học viên/, Error);
+    }],
+    ['REQUEST-QUEUE', 'Ưu tiên đơn chờ duyệt và tìm theo học viên, hai lớp hoặc hai đợt của đơn chuyển lớp', () => {
+      const db = fresh(), source = mkClass(db, { term: db.terms[0] });
+      const target = mkClass(db, { term: db.terms[1], s: { roomId: 'br1r2', teacherId: 'gv3' } });
+      const transfer = withDate('2026-11-01', () => {
+        const e = R.enroll(db, ENR, 'hv1', source.id);
+        return R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: target.id }, 'Đổi đợt');
+      });
+      const rejected = withDate('2026-11-02', () => {
+        const e = R.enroll(db, ENR, 'hv2', source.id);
+        const r = R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'Đổi kế hoạch');
+        return R.reject(db, S, r.id, 'Học viên tiếp tục học');
+      });
+      const cancel = withDate('2026-11-03', () => {
+        const e = R.enroll(db, ENR, 'hv3', source.id);
+        return R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'Không theo học');
+      });
+      eq(listRequests(db).map(({ request }) => request.id).join(','), [cancel.id, transfer.id, rejected.id].join(','));
+      eq(listRequests(db, { termId: target.termId }).length, 1);
+      const [result] = listRequests(db, { status: 'Chờ duyệt', type: 'transfer', termId: source.termId, query: `nguyen van ${target.code}` });
+      eq(result.request.id, transfer.id);
+      eq(result.terms.join(','), [source.termId, target.termId].join(','));
+      eq(listRequests(db, { status: 'Từ chối', query: 'hv0002' })[0].request.id, rejected.id);
+      eq(listRequests(db, { type: 'cancel', termId: target.termId }).length, 0);
+    }],
+    ['CANCEL-PENDING', 'Đơn hủy chờ duyệt, thu phí, từ chối và duyệt lại cập nhật đúng trạng thái và số dư', () => {
+      const db = fresh(), c = mkClass(db);
+      const e = R.enroll(db, ENR, 'hv1', c.id);
+      const request = () => R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'Đổi kế hoạch');
+      const first = request();
+      eq(pendingCancellationIds(db).has(e.id), true);
+      throws(request, /đang chờ duyệt/);
+      throws(() => R.approve(db, ENR, first.id), /không có quyền/);
+      eq(R.live(db, c.id).length, 1);
+      R.addPayment(db, ACC, e.id, { amount: 100000, method: 'Tiền mặt' });
+      R.reject(db, S, first.id, 'Chờ học viên xác nhận lại');
+      eq(pendingCancellationIds(db).has(e.id), false);
+      const second = request();
+      R.approve(db, S, second.id);
+      eq(R.by(db, 'enrollments', e.id).status, 'Đã hủy');
+      eq(pendingCancellationIds(db).has(e.id), false);
+      eq(R.live(db, c.id).length, 0);
+      eq(R.by(db, 'students', e.studentId).balance, 100000);
+      throws(() => R.approve(db, S, second.id), /đã được xử lý/);
+      eq(R.by(db, 'students', e.studentId).balance, 100000);
+    }],
+    ['HOLD-DEADLINE', 'Hạn giữ chỗ dùng chung cho bảng việc và tự hủy, kể cả khi có đơn hủy đang chờ', () => {
+      const db = fresh(), c = mkClass(db);
+      const e = withDate('2026-12-01', () => R.enroll(db, ENR, 'hv1', c.id));
+      const lastDay = '2026-12-08';
+      const r = withDate(lastDay, () => {
+        eq(R.holdDeadline(db, e), lastDay);
+        eq(R.todo(db, S).find((row) => row.key === 'hold').items[0].text.includes('08/12/2026'), true);
+        eq(R.holdDeadline(db, { ...e, createdAt: undefined }), '');
+        eq(R.holdDeadline(db, { ...e, createdAt: '2026-12-35' }), '');
+        eq(R.holdDeadline(db, { ...e, fee: 0 }), '');
+        eq(R.holdDeadline(db, { ...e, status: 'Đã xác nhận' }), '');
+        const past = { ...db, classes: [{ ...c, status: 'Đang học' }] };
+        eq(R.holdDeadline(past, e), '');
+        eq(R.expireHolds(db), 0);
+        R.addPayment(db, ACC, e.id, { amount: 100000, method: 'Tiền mặt' });
+        return R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'Đổi kế hoạch');
+      });
+      withDate('2026-12-09', () => {
+        eq(R.syncAuto(db).holds, 1);
+        eq(R.syncAuto(db).holds, 0);
+        eq(R.holdDeadline(db, R.by(db, 'enrollments', e.id)), '');
+        eq(R.by(db, 'requests', r.id).status, 'Đã hủy');
+        eq(pendingCancellationIds(db).has(e.id), false);
+        eq(R.todo(db, S).some((row) => row.key === 'hold'), false);
+        eq(R.by(db, 'students', e.studentId).balance, 100000);
+      });
+    }],
     ['BR-01', 'Lớp thiếu 1 học viên so với mức tối thiểu: không được mở', () => {
       const db = fresh(), c = mkClass(db); fill(db, c, CFG.minStudents - 1);
       throws(() => R.confirmOpen(db, S, c.id), /Chưa đủ sĩ số/); eq(c.status, 'Mở đăng ký');
@@ -418,6 +544,71 @@ const Tests = (() => {
       b = snap(); R.by(db, 'students', 'hv1').name = 'Tên mới';
       const e2 = recordAudit(db, b, S, 'Sửa học viên'); eq(e2.details[0].fields.name[1], 'Tên mới', 'Giá trị sau'); eq(e2.details[0].fields.name[0] !== 'Tên mới', true, 'Giá trị trước');
       eq(recordAudit(db, snap(), S, 'Không đổi gì'), null, 'Không ghi khi không có thay đổi'); eq(db.audit.length, 2, 'Số mục nhật ký');
+    }],
+    ['AUDIT-BATCH', 'Ghi danh 100 học viên tạo một nhật ký tìm được theo từng mã, có trạng thái trước và sau', () => {
+      const db = fresh();
+      db.rooms.find((r) => r.id === 'br1r1').capacity = 120;
+      const c = mkClass(db, { maxStudents: 100 });
+      const students = Array.from({ length: 100 }, (_, i) => ({ id: 'batch' + i, code: 'HVBATCH' + i, name: 'Học viên ' + i, status: 'Hoạt động' }));
+      db.students.push(...students);
+      const before = structuredClone(db);
+      const enrolled = R.enrollMany(db, ENR, c.id, students.map((s) => s.id));
+      const entry = recordAudit(db, before, ENR, `Đã đăng ký ${enrolled.length} học viên vào lớp ${c.code}`);
+      eq(db.audit.length, 1);
+      eq(entry.detailCount, 100);
+      eq(entry.details[99].fields.status.join(' → '), ' → Chờ đóng phí');
+      eq(entry.branchId, c.branchId);
+      const admin = db.users[0], branch = { ...admin, branchId: c.branchId };
+      eq(matchesAudit(entry, auditCriteria(branch, { query: `HVBATCH99 ${c.code}`, type: 'enroll' })), true);
+      eq(matchesAudit(entry, auditCriteria(branch, { actor: 'ghidanh', type: 'payment' })), false);
+      eq(matchesAudit(entry, auditCriteria({ ...branch, branchId: 'br2' }, {})), false);
+      eq(auditCriteria(ENR, {}), null);
+    }],
+    ['AUDIT-HISTORY', 'Không cắt sau 500 mục; giữ chi tiết sẵn có và bổ sung mã của nhật ký cũ khi hồ sơ còn tồn tại', () => {
+      const db = fresh(), c = mkClass(db), student = db.students[0];
+      const enrollment = R.enroll(db, ENR, student.id, c.id);
+      const legacy = { id: 'old', at: '2026-12-10T12:00:00.000Z', branchId: c.branchId, action: 'Đã đăng ký',
+        summary: ['Đăng ký: +1'], details: [{ col: 'enrollments', label: enrollment.id, op: 'thêm' }] };
+      const [upgraded] = recoverLegacyAudit([legacy], db).map(normalizeAudit);
+      eq(upgraded.legacy, true);
+      eq(upgraded.refs.includes(student.code), true);
+      eq(upgraded.refs.includes(c.code), true);
+      const [otherBranch] = recoverLegacyAudit([{ ...legacy, branchId: 'br2' }], db);
+      eq(otherBranch.refs.includes(student.code), false);
+      const small = { audit: [], students: [{ id: 'st', name: 'Tên' }] };
+      for (let i = 0; i < 1050; i++) {
+        const before = { students: [{ ...small.students[0] }] };
+        small.students[0].name = 'Tên ' + i;
+        recordAudit(small, before, S, 'Sửa hồ sơ');
+      }
+      eq(small.audit.length, 1050);
+      eq(new Set(small.audit.map((entry) => entry.id)).size, 1050);
+      const cutoff = retentionCutoff(90, new Date(2026, 11, 22, 12));
+      eq(new Date(cutoff).getHours(), 0);
+      eq(matchesAudit(upgraded, auditCriteria(S, { from: '2026-12-11', to: '2026-12-11' }, '')), false);
+    }],
+    ['AUDIT-FILTERS', 'Duyệt hủy, hoàn tiền, số phiếu, mã đơn và quyền có thể được tra cứu theo nghiệp vụ', () => {
+      const db = fresh(), c = mkClass(db);
+      const e = R.enroll(db, ENR, 'hv1', c.id);
+      let before = structuredClone(db);
+      const receipt = R.addPayment(db, ACC, e.id, { amount: 100000, method: 'Tiền mặt' });
+      const payment = recordAudit(db, before, ACC, 'Đã lập phiếu thu');
+      eq(matchesAudit(payment, auditCriteria(S, { type: 'payment', query: receipt.no })), true);
+      before = structuredClone(db);
+      const request = R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'Không tham gia');
+      const submitted = recordAudit(db, before, ENR, 'Gửi yêu cầu');
+      eq(matchesAudit(submitted, auditCriteria(S, { type: 'cancel', query: request.id })), true);
+      before = structuredClone(db);
+      R.approve(db, S, request.id);
+      const cancelled = recordAudit(db, before, S, 'Duyệt yêu cầu');
+      eq(matchesAudit(cancelled, auditCriteria(S, { type: 'refund', query: request.id })), true);
+      eq(cancelled.details.find((detail) => detail.id === e.id).fields.status.join(' → '), 'Chờ đóng phí → Đã hủy');
+      before = structuredClone(db);
+      const staff = db.users.find((user) => user.role === 'enroll');
+      R.saveUser(db, S, staff.id, { ...staff, role: 'accountant', password: 'sensitive-new-password' });
+      const access = recordAudit(db, before, S, 'Sửa tài khoản');
+      eq(matchesAudit(access, auditCriteria(S, { type: 'access' })), true);
+      eq(JSON.stringify(access).includes('sensitive-new-password'), false);
     }],
     ['PWD', 'Tự đổi mật khẩu: phải đúng mật khẩu cũ, mới ≥ 6 ký tự và khác mật khẩu cũ', () => {
       const db = fresh(), u = db.users.find((x) => x.role === 'teacher');
@@ -1086,7 +1277,7 @@ const Tests = (() => {
       eq(db.leads.at(-1).branchId, 'br1', 'QL cơ sở nhập khách tự gắn cơ sở mình');
       const eDebt = R.live(db, b.id)[0];
       db.payments.filter((p) => p.enrollmentId === eDebt.id).forEach((p) => { p.amount = Math.round(eDebt.fee / 2); });
-      eq(R.todo(db, ENR).find((x) => x.key === 'debt')?.href, '#/app/enrollments', 'Ghi danh bấm nợ học phí sang trang Đăng ký học');
+      eq(R.todo(db, ENR).find((x) => x.key === 'debt')?.href, '#/app/enrollments?view=training', 'Ghi danh mở đúng nhóm công nợ trong Đăng ký học');
     }],
     ['CLASS-CAP', 'Sĩ số tối đa chỉnh riêng theo từng lớp và luôn không vượt quá sức chứa phòng học liên kết', () => {
       const db = fresh();
@@ -1212,12 +1403,18 @@ const Tests = (() => {
       const closed = mergeBranchView(finishing, closingView, branchUser);
       eq(R.by(closed, 'requests', r.id).status, 'Đã hủy', 'Kết thúc lớp học bù tại cơ sở đích đóng luôn lịch liên cơ sở');
       const view = branchView(db, branchUser);
-      // Học viên chưa có hồ sơ ở cơ sở này được tạo tại quầy trước khi ghi danh.
+      eq(view.requests.some((row) => row.id === r.id), false, 'Chỉ hiện số chỗ học bù liên cơ sở');
+      eq(enrollmentSeats(view, R.by(view, 'classes', other.id)), 0, 'Cơ sở đích hiển thị đúng số chỗ');
       R.saveMaster(view, branchUser, 'students', null, { name: 'Học viên mới', dob: '2005-01-01', phone: '0900000099', level: 'A1', status: 'Hoạt động' });
-      R.enroll(view, branchUser, view.students.at(-1).id, other.id);
-      throws(() => mergeBranchView(db, view, branchUser), /không đủ chỗ.*giữa các cơ sở/);
+      throws(() => R.enroll(view, branchUser, view.students.at(-1).id, other.id), /hết chỗ.*học bù/);
+      const whenFree = structuredClone(db);
+      R.reject(whenFree, S, r.id, 'Khách xin hủy lịch bù');
+      const freshView = branchView(whenFree, branchUser);
+      eq(enrollmentSeats(freshView, R.by(freshView, 'classes', other.id)), 1);
+      R.saveMaster(freshView, branchUser, 'students', null, { name: 'Học viên mới', dob: '2005-01-01', phone: '0900000099', level: 'A1', status: 'Hoạt động' });
+      R.enroll(freshView, branchUser, freshView.students.at(-1).id, other.id);
+      eq(R.live(mergeBranchView(whenFree, freshView, branchUser), other.id).length, 11, 'Cho ghi danh khi ghế học bù đã được trả');
       R.reject(db, S, r.id, 'Khách xin hủy lịch bù');
-      eq(R.live(mergeBranchView(db, view, branchUser), other.id).length, 11, 'Cho ghi danh khi ghế học bù đã được trả');
       const booking = R.createRequest(db, ENR, 'makeup', { enrollmentId: e, missedSessionId: missed.id, targetSessionId: target.id }, 'Sắp lại lịch bù');
       R.approve(db, S, booking.id);
       R.by(db, 'sessions', target.id).date = U.today();
@@ -1855,7 +2052,8 @@ const Tests = (() => {
     ['AUDIT-FIX-2', 'Hủy lớp Đang học trống HV chưa dạy buổi nào; sửa link Todo; chặn đổi thang điểm thi & bảo lưu 0 đồng khi chưa học', () => withDate('2026-12-01', () => {
       const db = fresh(), c = mkClass(db, { term: db.terms[0], maxStudents: 2, s: { startDate: '2026-12-05', weekdays: [6] } });
       const low = R.todo(db, S).find((x) => x.key === 'low');
-      eq(low.href, `#/app/class/${c.id}`, 'Link việc cần làm trỏ đúng trang chi tiết lớp (#/app/class/...)');
+      eq(low.href, '#/app/classes?view=shortage', 'Link việc cần làm mở đúng danh sách lớp thiếu sĩ số');
+      eq(low.items.some((item) => item.href === `#/app/class/${c.id}`), true, 'Từng việc trỏ đúng lớp');
       eq(low.items[0].href, `#/app/class/${c.id}`);
       const e1 = R.enroll(db, ENR, 'hv1', c.id), e2 = R.enroll(db, ENR, 'hv2', c.id);
       const p1 = R.addPayment(db, ACC, e1.id, { amount: e1.fee, method: 'Tiền mặt' });
@@ -1974,6 +2172,65 @@ const Tests = (() => {
       badBrExp.expenses = [{ id: 'ex_bad2', date: '2026-12-10', category: 'Khác', amount: 50000, branchId: 'br_khong_co', note: 'x' }];
       throws(() => validateBackup(badBrExp), /Khoản chi.*branches/, Error);
     }, '15:00')],
+    ['OPS-DEBT', 'Đối chiếu công nợ, phân nhóm mở tuyển và ngừng đánh dấu nhắc khi chờ duyệt hủy', () => {
+      const db = Seed.build(), cls = db.classes.find((c) => c.status === 'Đang học');
+      const debt = R.receivables(db).find((row) => row.cls.id === cls.id && row.e.status === 'Đã xác nhận');
+      eq(R.receivables(db).reduce((sum, row) => sum + row.due, 0), R.report(db).byBranch.reduce((sum, row) => sum + row.receivable, 0));
+      eq(R.todo(db, S).find((item) => item.key === 'debt').count, R.receivables(db).filter((row) => !row.recruiting).length);
+      const order = R.createRequest(db, S, 'cancel', { enrollmentId: debt.e.id }, 'Xin hủy');
+      eq(listRequests(db, { query: order.id })[0].request.id, order.id);
+      throws(() => R.markReminded(db, S, 'debt:' + debt.e.id, 'Zalo'), /chờ duyệt hủy/);
+      R.reject(db, S, order.id, 'Tiếp tục học');
+      eq(R.markReminded(db, S, 'debt:' + debt.e.id, 'Zalo'), 'Đã đánh dấu đã nhắc');
+      eq(matchesStudent(db.students[0], db.students[0].parentPhone), true);
+    }],
+    ['OPS-PLACEMENT-ARCHIVE', 'Nguyện vọng cũ giữ trong sao lưu, không cấp quyền xem hồ sơ hoặc chặn xóa danh mục', () => {
+      const db = Seed.build(), u = db.users[0];
+      const student = { id: 'hv-old-placement', branchId: 'br1', code: 'HVTEST', name: 'Học viên thử', status: 'Hoạt động', balance: 0 };
+      db.students.push(student);
+      db.placements = [{ id: 'xp-old', studentId: student.id, branchId: 'br2', courseId: db.courses[0].id,
+        termId: db.terms[0].id, ownerId: u.id, days: [], createdAt: U.today() }];
+      const scoped = { ...u, branchId: 'br2' };
+      eq(branchView(db, scoped).students.some((s) => s.id === student.id), false);
+      eq(R.usedBy(db, 'students', student.id).length, 0);
+      R.deleteMaster(db, u, 'students', student.id);
+      eq(validateBackup(db).placements[0].studentId, student.id);
+    }],
+    ['OPS-BACKUP-VALIDATION', 'Từ chối ngày không có thật, giờ lỗi và trạng thái lớp hoặc đăng ký không hợp lệ', () => {
+      const db = Seed.build();
+      const badDate = structuredClone(db);
+      badDate.sessions[0].date = '2026-02-30';
+      throws(() => validateBackup(badDate), /lịch buổi học/, Error);
+      const badTime = structuredClone(db);
+      badTime.sessions[0].end = '24:01';
+      throws(() => validateBackup(badTime), /lịch buổi học/, Error);
+      const badClass = structuredClone(db);
+      badClass.classes[0].status = 'Đang chờ';
+      throws(() => validateBackup(badClass), /trạng thái lớp học/, Error);
+      const badEnrollment = structuredClone(db);
+      badEnrollment.enrollments[0].status = 'Chưa rõ';
+      throws(() => validateBackup(badEnrollment), /trạng thái đăng ký học/, Error);
+      eq(validateBackup(db), db);
+    }],
+    ['OPS-AUDIT-PRIVACY', 'Nhật ký cơ sở ẩn số dư và phân bổ, thu phí không thuộc nhóm ghi danh', () => {
+      const db = Seed.build(), e = db.enrollments.find((row) => row.status === 'Chờ đóng phí');
+      const manager = db.users[0], before = structuredClone(db);
+      const p = R.addPayment(db, manager, e.id, { amount: Math.ceil(e.fee * CFG.minPaidPct), method: 'Chuyển khoản' });
+      eq(e.status, 'Đã xác nhận');
+      const entry = normalizeAudit(recordAudit(db, before, manager, 'Thu phí ' + p.no));
+      eq(entry.types.includes('payment'), true);
+      eq(entry.types.includes('enroll'), false);
+      const old = normalizeAudit({ ...entry, categoryVersion: undefined, types: ['enroll', 'payment'] });
+      eq(old.types.includes('enroll'), false);
+      const details = [{ col:'students', fields:{ balance:['500000', '3200000'], status:['Hoạt động', 'Ngừng'] } },
+        { col:'ledger', fields:{ balanceAfter:[null,'3200000'], allocations:[null,'[]'], amount:[null,'2700000'] } }];
+      const visible = restrictAuditDetails(details, { ...manager, branchId:'br1' });
+      eq(visible[0].fields.balance, undefined);
+      eq(visible[1].fields.balanceAfter, undefined);
+      eq(visible[1].fields.allocations, undefined);
+      eq(visible[1].fields.amount[1], '2700000');
+      eq(restrictAuditDetails(details, manager), details);
+    }],
     ['AUDIT-FIX-5', 'Chặn tài khoản GV đã nghỉ đăng nhập/sửa điểm, sửa link Todo vắng cho GV và bảo lưu sắp hết hạn', () => withDate('2026-12-15', () => {
       const db = Seed.build();
       const c1 = db.classes.find((c) => c.status === 'Đang học' && c.teacherId === 'gv1');

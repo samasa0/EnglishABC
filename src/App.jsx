@@ -52,7 +52,7 @@ const PAGES = {
   audit: AuditPage
 };
 
-function Shell({ page = 'dashboard', arg }) {
+function Shell({ page = 'dashboard', arg, query = '' }) {
   const { db, user, setUser, reset, exportData, importData, openModal } = useStore(), ask = useAsk(), fileRef = useRef(null), [navOpen, setNavOpen] = useState(false);
   useEffect(() => { setNavOpen(false); }, [page, arg]);
   const key = page === 'class' ? 'classes' : page, menu = menuFor(user);
@@ -131,10 +131,10 @@ function Shell({ page = 'dashboard', arg }) {
         </div>
       </aside>
       <main className="work-bg min-w-0 bg-paper px-4 py-6 md:px-8 md:py-8 lg:px-12 md:pb-24">
-        <div key={`${page}/${arg}`} className="page-in mx-auto max-w-[1440px]">
+        <div key={`${page}/${arg}?${query}`} className="page-in mx-auto max-w-[1440px]">
           {branchId && <p className="no-print mb-4 text-sm font-semibold text-slate-600">Cơ sở phụ trách · {branch?.name || 'Chưa có cơ sở hợp lệ'}</p>}
           {R.readOnly(user) && <p className="no-print mb-4 flex items-center gap-2 rounded-none border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm font-semibold text-sky-800"><Icon name="eye" /> Chế độ chỉ xem: bạn xem được mọi số liệu nhưng không thay đổi được dữ liệu.</p>}
-          <Page id={arg} />
+          <Page id={arg} params={new URLSearchParams(query)} />
         </div>
       </main>
     </div>
@@ -143,10 +143,11 @@ function Shell({ page = 'dashboard', arg }) {
 
 function Router() {
   const { user } = useStore();
-  const [a, b, c] = useHash();
+  const [a, segment, c] = useHash();
+  const [b, query = ''] = (segment || '').split('?');
   const quickCredential = useRef(null);
   if (!user) return <Login quickCredential={quickCredential} />;
-  if (a === 'app') return <Shell page={b || undefined} arg={c} />;
+  if (a === 'app') return <Shell page={b || undefined} arg={c} query={query} />;
   return <Shell />;
 }
 

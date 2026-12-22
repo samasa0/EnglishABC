@@ -1,7 +1,11 @@
-import { Btn, Badge, Table, Form, Fld, In, Area, Sel, Row2, H3 } from './ui.jsx';
+import { Btn, Badge, Table, Form, Fld, In, Area, Sel, Row2, H3, LinkBtn } from './ui.jsx';
 import { useStore } from './store.jsx';
 import { R, U, CFG, RuleError } from './lib/rules.js';
 import { by, vnd, dmy, enLabel } from './lib/util.js';
+import { canPage } from './lib/access.js';
+import { route } from './lib/management.js';
+import { printReceipt, reqDesc, TYPE } from './lib/util.js';
+import { pendingCancellationIds } from './lib/enrollment-tools.js';
 import * as Backup from './lib/backup.js';
 import { useEffect, useState } from 'react';
 
@@ -80,16 +84,7 @@ function AssistantField({ id }) {
   return <Fld label="Trợ giảng"><Sel name="assistantId" ph="Không phân công" defaultValue={id || ''} options={(db.assistants || []).filter((a) => a.status === 'Đang dạy').map((a) => [a.id, a.name])} /></Fld>;
 }
 
-export function EnrollForm({ cid }) {
-  const { db, user } = useStore();
-  const c = by(db, 'classes', cid), taken = R.live(db, cid).map((e) => e.studentId);
-  return (
-    <Form title={`Đăng ký học viên vào lớp ${c.code}`} ok="Đăng ký" celebrate onSubmit={(fd) => { R.enroll(db, user, fd.get('studentId'), cid); return 'Đã đăng ký – chờ đóng học phí'; }}>
-      <Fld label="Học viên"><Sel required name="studentId" ph="— Chọn học viên —" options={db.students.filter((s) => s.status === 'Hoạt động' && !taken.includes(s.id)).map((s) => [s.id, `${s.name} (${s.code})`])} /></Fld>
-      <Hint>Học phí {vnd(by(db, 'courses', c.courseId).fee)}. Đóng tối thiểu {CFG.minPaidPct * 100}% để được xác nhận chỗ. Hệ thống kiểm tra sĩ số, trùng lịch học viên và đăng ký trùng khóa.</Hint>
-    </Form>
-  );
-}
+export { EnrollForm } from './enroll-class-form.jsx';
 
 export function RegisterStudentForm({ studentId, leadId, renewFrom, onDone }) {
   const { db, user } = useStore();
@@ -152,8 +147,15 @@ export function ResumeForm({ rvId }) {
 export function PayForm({ eid }) {
   const { db, user } = useStore();
   const e = by(db, 'enrollments', eid), st = by(db, 'students', e.studentId), due = R.due(db, e);
+  const pendingCancel = pendingCancellationIds(db).has(eid);
+  const confirm = pendingCancel
+    ? 'Đăng ký đang chờ duyệt hủy. Bạn xác nhận vẫn ghi nhận khoản thu?'
+    : 'Bạn có chắc chắn muốn ghi nhận khoản thu này?';
   return (
-    <Form title={`Thu học phí – ${st.name}`} ok="Ghi nhận thu" celebrate confirm="Bạn có chắc chắn muốn ghi nhận khoản thu này?" onSubmit={(fd) => { const p = R.addPayment(db, user, eid, { amount: fd.get('amount'), method: fd.get('method'), note: fd.get('note') }); return `Đã lập phiếu thu ${p.no}`; }}>
+    <Form title={`Thu học phí – ${st.name}`} ok="Ghi nhận thu" celebrate confirm={confirm} onSubmit={(fd) => { const p = R.addPayment(db, user, eid, { amount: fd.get('amount'), method: fd.get('method'), note: fd.get('note') }); return `Đã lập phiếu thu ${p.no}`; }}>
+      {pendingCancel && <p role="status" className="mb-3 border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        Đăng ký đang chờ duyệt hủy. Hãy kiểm tra với Quản lý đào tạo trước khi ghi nhận khoản thu.
+      </p>}
       <p className="mb-3">Lớp <b>{by(db, 'classes', e.classId).code}</b> · {R.hasExitSettlement(e) ? 'phí các buổi đã học' : 'học phí'} {vnd(R.feeToCollect(e))}
         {!R.hasExitSettlement(e) && e.discount && <> (đã giảm {vnd(e.discount.amount)}: {e.discount.reason})</>} · còn nợ <b>{vnd(due)}</b></p>
       <Fld label="Số tiền (đ)"><In required type="number" name="amount" defaultValue={due} min="1" max={due} /></Fld>
@@ -219,12 +221,27 @@ export function RejectForm({ id }) {
 }
 
 export function ProfileView({ id }) {
-  const { db, user, openModal } = useStore();
-  const s = by(db, 'students', id), ens = db.enrollments.filter((e) => e.studentId === id), rvs = db.reservations.filter((v) => v.studentId === id);
+  const { db, user, openModal, closeModal, toast } = useStore();
+  const [tab, setTab] = useState('identity');
+  const s = by(db, 'students', id), ens = db.enrollments.filter((e) => e.studentId === id).reverse(), rvs = db.reservations.filter((v) => v.studentId === id);
+  const attendance = new Map();
+  for (const row of db.attendance) {
+    if (row.studentId !== id) continue;
+    const counts = attendance.get(row.enrollmentId) || { present: 0, absent: 0, makeup: 0 };
+    if (row.makeupReq) counts.makeup += Number(R.isPresent(row.status));
+    else if (R.isPresent(row.status)) counts.present++;
+    else if (R.isAbsent(row.status)) counts.absent++;
+    attendance.set(row.enrollmentId, counts);
+  }
+  const tabs = [['identity', 'Cá nhân'], ['study', 'Quá trình học'], ['fee', 'Học phí'], ['attendance', 'Chuyên cần'], ['scores', 'Kết quả'], ['requests', 'Đơn yêu cầu']];
   return (
     <Form title={`Hồ sơ – ${s.name}`} lg>
-      <dl className="mb-4 grid grid-cols-[130px_1fr] gap-1.5 [&_dd]:font-semibold [&_dt]:text-slate-500">
-        <dt>Mã / Trình độ</dt><dd>{s.code} · {s.level}</dd><dt>Liên hệ</dt><dd>{s.phone} · {s.email}</dd><dt>Số dư học phí</dt><dd>{s.sharedAcrossBranches ? 'Do quản lý toàn hệ thống xử lý' : vnd(s.balance)}</dd>
+      <div className="mb-4 flex flex-wrap gap-2">
+        {tabs.map(([key, label]) => <Btn key={key} sm v={tab === key ? 'pri' : 'ghost'} aria-pressed={tab === key} onClick={() => setTab(key)}>{label}</Btn>)}
+        {canPage(user, 'audit') && <LinkBtn sm v="ghost" onClick={closeModal} href={route('audit', { query: s.code, range: 'all' })}>Nhật ký</LinkBtn>}
+      </div>
+      {tab === 'identity' && <><dl className="mb-4 grid grid-cols-[130px_1fr] gap-1.5 [&_dd]:font-semibold [&_dt]:text-slate-500">
+        <dt>Mã / Trình độ</dt><dd>{s.code} · {s.level}</dd><dt>Ngày sinh</dt><dd>{dmy(s.dob)}</dd><dt>Trạng thái</dt><dd>{s.status}</dd><dt>Liên hệ</dt><dd>{[s.phone, s.email].filter(Boolean).join(' · ') || '—'}</dd><dt>Số dư học phí</dt><dd>{s.sharedAcrossBranches ? 'Do quản lý toàn hệ thống xử lý' : vnd(s.balance)}</dd>
         {s.parentName || s.parentPhone ? <><dt>Phụ huynh</dt><dd>{[s.parentName, s.parentPhone].filter(Boolean).join(' · ')}</dd></> : null}
       </dl>
       <H3>Kiểm tra đầu vào {R.can(user, 'student') && !s.sharedAcrossBranches && <Btn sm v="ghost" onClick={() => openModal(<PlacementForm col="students" id={id} onDone={() => openModal(<ProfileView id={id} />)} />)}>{s.placement ? 'Cập nhật' : 'Nhập kết quả'}</Btn>}</H3>
@@ -234,15 +251,46 @@ export function ProfileView({ id }) {
         {s.placement.courseId && <p>Khóa đề xuất {by(db, 'courses', s.placement.courseId).name}</p>}
         {s.placement.note && <p className="whitespace-pre-wrap">{s.placement.note}</p>}
       </div>}
+      </>}
+      {tab === 'study' && <>
       <H3>Các lần đăng ký</H3>
-      <Table head={['Lớp', 'Trạng thái', 'Học phí', 'Đã đóng', 'Còn phải thu', '']} right={[2, 3, 4]} rows={ens.map((e) => <tr key={e.id}><td>{by(db, 'classes', e.classId).code}</td><td><Badge t={e.status} /></td><td className="text-right">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) && <div className="text-[13px] text-[#64748b]">Phí các buổi đã học</div>}</td><td className="text-right">{vnd(R.paid(db, e.id))}</td><td className="text-right">{R.canCollect(e) ? vnd(R.due(db, e)) : '—'}</td><td>{R.can(user, 'enroll') && e.status === 'Hoàn thành' && s.status === 'Hoạt động' && <Btn sm v="ghost" onClick={() => openModal(<RegisterStudentForm studentId={id} renewFrom={e.id} />)}>Đăng ký tiếp</Btn>}</td></tr>)} />
-      <H3>Sổ số dư {R.can(user, 'pay') && s.balance > 0 && <Btn sm className="ml-2" onClick={() => openModal(<RefundForm studentId={id} />)}>Hoàn tiền</Btn>}</H3>
+      <Table head={['Lớp', 'Trạng thái', 'Học phí', 'Đã đóng', 'Còn phải thu', '']} right={[2, 3, 4]} rows={ens.map((e) => { const cls = by(db, 'classes', e.classId); return <tr key={e.id}><td>
+        {canPage(user, 'classes') ? <a className="text-blue-700 underline" onClick={closeModal} href={'#/app/class/' + cls.id}>{cls.code}</a> : cls.code}<br />
+        <span className="text-xs text-slate-600">{by(db, 'branches', cls.branchId).name} · {by(db, 'terms', cls.termId).name} · {dmy(e.createdAt)}</span>
+      </td><td><Badge t={e.status} /></td><td className="text-right">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) && <div className="text-[13px] text-[#64748b]">Phí các buổi đã học</div>}</td><td className="text-right">{vnd(R.paid(db, e.id))}</td><td className="text-right">{R.canCollect(e) ? vnd(R.due(db, e)) : '—'}</td><td>{R.can(user, 'enroll') && e.status === 'Hoàn thành' && s.status === 'Hoạt động' && <Btn sm v="ghost" onClick={() => openModal(<RegisterStudentForm studentId={id} renewFrom={e.id} />)}>Đăng ký tiếp</Btn>}</td></tr>; })} />
+      </>}
+      {tab === 'fee' && <>
+      <H3>Học phí theo đăng ký</H3>
+      <Table head={['Lớp', 'Học phí phải thu', 'Ưu đãi', 'Đã đóng', 'Còn phải thu']} right={[1, 2, 3, 4]} rows={ens.map((e) =>
+        <tr key={e.id}><td>{by(db, 'classes', e.classId).code}</td><td className="text-right">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) && <div className="text-xs text-slate-600">Phí các buổi đã học</div>}</td>
+          <td className="text-right" title={e.discount?.reason}>{e.discount ? vnd(e.discount.amount) : '—'}</td><td className="text-right">{vnd(R.paid(db, e.id))}</td>
+          <td className="text-right">{R.canCollect(e) ? vnd(R.due(db, e)) : '—'}</td></tr>)} />
+      <H3>Phiếu thu</H3>
+      <Table head={['Số phiếu', 'Ngày', 'Lớp', 'Loại', 'Số tiền', '']} rows={db.payments.filter((p) => p.studentId === id).reverse().map((p) =>
+        <tr key={p.id}><td>{p.no}{p.voided && <div><Badge t="Đã hủy" c="red" /></div>}</td><td>{dmy(p.date)}</td>
+          <td>{by(db, 'classes', by(db, 'enrollments', p.enrollmentId).classId).code}</td><td>{p.type}</td><td>{vnd(p.amount)}</td>
+          <td>{canPage(user, 'payments') && ['Thu', 'Trừ số dư'].includes(p.type) && <Btn sm v="ghost" onClick={() => { if (!printReceipt(db, p)) toast('Hãy cho phép mở cửa sổ in.', 'err'); }}>In phiếu</Btn>}</td></tr>)} />
+      <H3>Sổ số dư <span className="text-sm font-medium">{s.sharedAcrossBranches ? 'Số dư do quản lý toàn hệ thống xử lý' : vnd(s.balance || 0)}</span>{R.can(user, 'pay') && s.balance > 0 && <Btn sm className="ml-2" onClick={() => openModal(<RefundForm studentId={id} />)}>Hoàn tiền</Btn>}</H3>
       <Table head={['Ngày', 'Nội dung', 'Ghi chú', 'Biến động', 'Số dư sau']} right={[3, 4]} rows={(db.ledger || []).filter((l) => l.studentId === id).slice().reverse().map((l) => <tr key={l.id}><td>{dmy(l.date)}</td><td>{l.type}</td><td>{l.note}</td><td className={`text-right font-semibold ${l.amount < 0 ? 'text-[#b42c43]' : 'text-[#1d635d]'}`}>{l.amount > 0 ? '+' : ''}{vnd(l.amount)}</td><td className="text-right">{s.sharedAcrossBranches ? '—' : vnd(l.balanceAfter)}</td></tr>)} />
+      </>}
+      {tab === 'study' && <>
       <H3>Bảo lưu</H3>
       <Table head={['Lớp', 'Học phí giữ lại', 'Hạn', 'Trạng thái', '']} rows={rvs.map((v) => {
         const st = R.rvStatus(v);
         return <tr key={v.id}><td>{by(db, 'classes', by(db, 'enrollments', v.enrollmentId).classId).code}</td><td>{vnd(v.credit)}</td><td>{dmy(v.expires)}</td><td><Badge t={st} /></td><td>{st === 'Đang bảo lưu' && R.can(user, 'enroll') && <Btn sm onClick={() => openModal(<ResumeForm rvId={v.id} />)}>Học lại</Btn>}</td></tr>;
       })} />
+      </>}
+      {tab === 'attendance' && <Table head={['Lớp', 'Có mặt hoặc đi muộn', 'Vắng hoặc nghỉ có phép', 'Đã học bù']} rows={ens.map((e) => {
+        const n = attendance.get(e.id);
+        return <tr key={e.id}><td>{by(db, 'classes', e.classId).code}</td><td>{n?.present || 0}</td><td>{n?.absent || 0}</td><td>{n?.makeup || 0}</td></tr>;
+      })} />}
+      {tab === 'scores' && <Table head={['Lớp', 'Điểm đầu vào', 'Điểm cuối khóa', 'Nhận xét']} rows={ens.map((e) => {
+        const cls = by(db, 'classes', e.classId), max = R.examMax(by(db, 'courses', cls.courseId));
+        return <tr key={e.id}><td>{cls.code}</td><td>{e.entryScore == null ? '—' : e.entryScore + '/' + max}</td><td>{e.finalScore == null ? '—' : e.finalScore + '/' + max}</td><td>{e.remark?.text || '—'}</td></tr>;
+      })} />}
+      {tab === 'requests' && <Table head={['Mã đơn', 'Ngày', 'Nội dung', 'Trạng thái']} rows={db.requests.filter((r) => r.studentId === id).reverse().map((r) =>
+        <tr key={r.id}><td>{canPage(user, 'requests') ? <a className="text-blue-700 underline" onClick={closeModal} href={route('requests', { request: r.id })}>{r.id}</a> : r.id}</td>
+          <td>{dmy(r.createdAt)}</td><td>{TYPE[r.type]} · {reqDesc(db, r)}{(r.result || r.note) && <div className="text-xs">{r.result || r.note}</div>}</td><td><Badge t={r.status} /></td></tr>)} />}
     </Form>
   );
 }
@@ -297,14 +345,15 @@ export function CancelForm({ eid }) {
   const { db, user } = useStore();
   const e = by(db, 'enrollments', eid); let ctx = null, err = '';
   try { ctx = R.V.cancel(db, { enrollmentId: eid }); } catch (x) { err = x.message; }
+  if (pendingCancellationIds(db).has(eid)) err = 'Đăng ký đã có đơn hủy đang chờ duyệt.';
   return (
-    <Form title="Yêu cầu hủy đăng ký" ok="Gửi yêu cầu" onSubmit={(fd) => { R.createRequest(db, user, 'cancel', { enrollmentId: eid }, fd.get('reason')); return 'Đã gửi yêu cầu hủy đăng ký – chờ duyệt'; }}>
+    <Form title="Yêu cầu hủy đăng ký" ok="Gửi yêu cầu" submitDisabled={!!err} onSubmit={(fd) => { R.createRequest(db, user, 'cancel', { enrollmentId: eid }, fd.get('reason')); return 'Đã gửi yêu cầu hủy đăng ký – chờ duyệt'; }}>
       <p className="mb-3"><b>{enLabel(db, e)}</b></p>
       {err ? <p className="mb-3 font-semibold text-red-600">{err}</p> : (
         <div className="mb-3 rounded-none border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[13.5px] text-amber-900">
           Đã đóng <b>{vnd(ctx.paid)}</b>. Phí các buổi đã học <b>{vnd(ctx.studied)}</b>.{' '}
           {ctx.studied > ctx.paid ? <>Công nợ cần thu sau khi duyệt <b>{vnd(ctx.studied - ctx.paid)}</b>.</>
-            : ctx.refund > 0 ? <>Hoàn <b>{vnd(ctx.refund)}</b> vào số dư học viên.</> : 'Học viên đã thanh toán đủ các buổi đã học.'}
+            : ctx.refund > 0 ? <>Hoàn <b>{vnd(ctx.refund)}</b> vào số dư học viên.</> : 'Chưa phát sinh khoản cần thu hoặc hoàn.'}
         </div>
       )}
       <Fld label="Lý do hủy"><Area required name="reason" /></Fld>
@@ -389,10 +438,11 @@ export function BackupCenter() {
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6 text-sm text-slate-700">
           <section className="rounded-none border border-slate-200 p-4">
             <div className="mb-1 flex flex-wrap items-center gap-2 font-extrabold text-slate-900">Thư mục trên máy tính {st === 'granted' ? pill('bg-emerald-50 text-emerald-700', 'Đang hoạt động') : st === 'prompt' ? pill('bg-amber-50 text-amber-700', 'Cần cho phép lại') : st === 'unsupported' ? pill('bg-slate-100 text-slate-600', 'Trình duyệt không hỗ trợ') : pill('bg-rose-50 text-rose-700', 'Chưa bật')}</div>
-            <p className="text-slate-600">Mỗi ngày hệ thống tự ghi một tệp <b>abc-backup-năm-tháng-ngày.json</b> vào thư mục bạn chọn (nên chọn thư mục trên ổ đĩa khác hoặc OneDrive/Google Drive). Tệp được ghi đè trong ngày và tự xóa sau 30 ngày. Dữ liệu vẫn còn dù bạn xóa lịch sử duyệt web.</p>
+            <p className="text-slate-600">Mỗi ngày hệ thống tự ghi một tệp <b>abc-backup-năm-tháng-ngày.json</b> vào thư mục bạn chọn (nên chọn thư mục trên ổ đĩa khác hoặc OneDrive/Google Drive). Tệp gồm dữ liệu nghiệp vụ và nhật ký còn trong thời hạn lưu. Nếu kho nhật ký gặp lỗi, hệ thống ghi tệp nghiệp vụ riêng. Tệp được ghi đè theo ngày và tự xóa sau 30 ngày. Dữ liệu vẫn còn dù bạn xóa lịch sử duyệt web.</p>
             {!sup && <p className="mt-2 font-semibold text-amber-700">Hãy dùng Chrome hoặc Edge để bật tính năng này. Trình duyệt hiện tại vẫn có bản chụp tự động bên dưới và nút tải file JSON.</p>}
             {sup && <p className="mt-2">Thư mục hiện tại: <b data-testid="backup-folder-name">{bk.name || 'chưa chọn'}</b>{bk.folderAt ? <> · lần ghi gần nhất {when(bk.folderAt)}</> : null}</p>}
             {bk.error && <p className="mt-2 font-semibold text-rose-600">{bk.error}</p>}
+            {bk.warning && <p className="mt-2 font-semibold text-amber-800">{bk.warning}</p>}
             <div className="mt-3 flex flex-wrap gap-2">
               {sup && <Btn disabled={busy} onClick={() => run(pickFolder)}>{st === 'none' ? 'Chọn thư mục sao lưu' : 'Đổi thư mục'}</Btn>}
               {st === 'prompt' && <Btn disabled={busy} onClick={() => run(regrantFolder)}>Cho phép ghi lại</Btn>}
@@ -404,7 +454,7 @@ export function BackupCenter() {
           <section>
             <div className="mb-2 font-extrabold text-slate-900">Bản chụp trong trình duyệt <span className="font-medium text-slate-500">(giữ {Backup.SNAP_KEEP} bản gần nhất, mỗi 30 phút khi có thay đổi)</span></div>
             {!snaps ? <p className="text-slate-500">Đang tải…</p> : !snaps.length ? <p className="rounded-none bg-slate-50 p-3 text-slate-500">Chưa có bản chụp nào. Bản đầu tiên sẽ được tạo ngay sau thay đổi dữ liệu kế tiếp, hoặc bấm “Sao lưu ngay”.</p> :
-              <div className="max-h-64 overflow-auto rounded-none border border-slate-200"><table className="w-full text-left"><thead className="sticky top-0 bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Thời điểm</th><th className="px-3 py-2">Loại</th><th className="px-3 py-2">Nội dung</th><th /></tr></thead><tbody data-testid="snap-rows">{snaps.map((x) => <tr key={x.id} className="border-t border-slate-100"><td className="px-3 py-1.5 font-semibold">{when(x.at)}</td><td className="px-3 py-1.5">{x.label}</td><td className="px-3 py-1.5 text-slate-500">{x.info.students ?? '?'} học viên · {x.info.classes ?? '?'} lớp · {x.info.payments ?? '?'} phiếu thu</td><td className="px-3 py-1.5 text-right"><button type="button" className="cursor-pointer font-bold text-blue-700 underline" onClick={() => setAsk({ kind: 'snap', x })}>Khôi phục</button></td></tr>)}</tbody></table></div>}
+              <div className="max-h-64 overflow-auto rounded-none border border-slate-200"><table className="w-full text-left"><thead className="sticky top-0 bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-3 py-2">Thời điểm</th><th className="px-3 py-2">Loại</th><th className="px-3 py-2">Nội dung</th><th /></tr></thead><tbody data-testid="snap-rows">{snaps.map((x) => <tr key={x.id} className="border-t border-slate-100"><td className="px-3 py-1.5 font-semibold">{when(x.at)}</td><td className="px-3 py-1.5">{x.label}</td><td className="px-3 py-1.5 text-slate-500">{x.info.students ?? '?'} học viên · {x.info.classes ?? '?'} lớp · {x.info.payments ?? '?'} phiếu thu{x.info.auditIncomplete && <div className="font-semibold text-amber-800">Thiếu lịch sử trong kho nhật ký</div>}</td><td className="px-3 py-1.5 text-right"><button type="button" className="cursor-pointer font-bold text-blue-700 underline" onClick={() => setAsk({ kind: 'snap', x })}>Khôi phục</button></td></tr>)}</tbody></table></div>}
           </section>
           {files.length > 0 && <section>
             <div className="mb-2 font-extrabold text-slate-900">Tệp trong thư mục sao lưu</div>

@@ -141,12 +141,18 @@ function EditMsg({ item, onSend }) {
 
 export function Remind() {
   const { db, user, act, toast, openModal, closeModal } = useStore();
-  const [type, setType] = useState(''), [showDone, setShowDone] = useState(false);
+  const [type, setType] = useState(''), [showDone, setShowDone] = useState(false), [review, setReview] = useState(false);
   if (!R.can(user, 'remind')) return <Note>Không có quyền truy cập.</Note>;
   const hotline = SITE.hotline || db.branches[0]?.phone || '';
   const all = R.reminders(db, { center: SITE.fullName, hotline });
-  const list = all.filter((x) => (!type || x.type === type) && (showDone || !x.done));
+  const pending = R.pendingExitRequests(db);
+  const needsReview = (x) => ['fee', 'start'].includes(x.type) && pending.get(x.e.id)?.type === 'cancel';
+  const list = all.filter((x) => (!type || x.type === type) && (showDone || !x.done) && needsReview(x) === review);
   const send = async (item, channel, text = item.text) => {
+    if (['fee', 'start'].includes(item.type) && R.pendingExitRequests(db).get(item.e.id)?.type === 'cancel') {
+      toast('Đăng ký đang chờ duyệt hủy.', 'err');
+      return;
+    }
     const phone = item.phone.replace(/\D/g, '');
     if (channel === 'sms') { location.href = `sms:${phone}?body=${encodeURIComponent(text)}`; closeModal(); return; }
     if (channel === 'zalo' && phone) open(`https://zalo.me/${phone}`, '_blank', 'noopener');
@@ -158,13 +164,14 @@ export function Remind() {
     onSubmit={(fd) => R.markReminded(db, user, item.key, fd.get('channel'))}>
     <Fld label="Kênh đã gửi"><Sel name="channel" options={ [['Zalo', 'Zalo'], ['SMS', 'SMS'], ['Điện thoại', 'Gọi điện'], ['Khác', 'Kênh khác']] } /></Fld>
   </Form>);
-  const count = (t) => all.filter((x) => x.type === t && !x.done).length;
+  const count = (t) => all.filter((x) => (!t || x.type === t) && !x.done && needsReview(x) === review).length;
   return (
     <>
       <Head title="Nhắc phụ huynh & học viên" />
       <Note>Mở Zalo hoặc SMS để gửi tin nhắn. Sau khi gửi xong, bấm <b>Đánh dấu đã gửi</b>. Nếu hồ sơ chưa có số phụ huynh, hệ thống dùng số học viên.</Note>
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        {[['', `Tất cả (${all.filter((x) => !x.done).length})`], ...Object.entries(TYPES).map(([k, [l]]) => [k, `${l} (${count(k)})`])].map(([k, l]) => <Btn key={k || 'all'} sm v={type === k ? undefined : 'ghost'} onClick={() => setType(k)}>{l}</Btn>)}
+        {[['', `Tất cả (${count('')})`], ...Object.entries(TYPES).map(([k, [l]]) => [k, `${l} (${count(k)})`])].map(([k, l]) => <Btn key={k || 'all'} sm v={type === k ? undefined : 'ghost'} onClick={() => setType(k)}>{l}</Btn>)}
+        <Btn sm v={review ? 'warn' : 'ghost'} aria-pressed={review} onClick={() => { setReview(!review); setType(''); }}>Chờ duyệt hủy ({all.filter((x) => needsReview(x) && !x.done).length})</Btn>
         <label className="ml-auto flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> Hiện cả tin đã nhắc</label>
       </div>
       <Table head={['Loại', 'Học viên', 'Gửi tới', 'Nội dung', 'Trạng thái', '']} rows={list.map((x) => <tr key={x.key} className={x.done ? 'opacity-60' : ''}>
@@ -172,8 +179,8 @@ export function Remind() {
         <td className="whitespace-nowrap font-semibold text-[#132347]">{x.st.name}<br /><span className="text-[13px] font-normal text-[#64748b]">{by(db, 'classes', x.e.classId).code}</span></td>
         <td className="whitespace-nowrap">{x.phone || <span className="text-[#b42c43]">Chưa có số</span>}<br /><span className="text-[13px] text-[#64748b]">{x.to}</span></td>
         <td className="max-w-md text-[13.5px] leading-relaxed text-[#475569]"><span className="line-clamp-3">{x.text}</span></td>
-        <td className="whitespace-nowrap text-[13px]">{x.done ? <>Đã nhắc qua {x.done.channel}<br />{dmy(x.done.date)} · {x.done.by}</> : <span className="font-semibold text-[#92580e]">Chưa nhắc</span>}</td>
-        <td className="whitespace-nowrap"><div className="flex gap-1.5"><Btn sm disabled={!x.phone} onClick={() => send(x, 'zalo')}>Zalo</Btn><Btn sm v="ghost" disabled={!x.phone} onClick={() => send(x, 'sms')}>SMS</Btn><Btn sm v="ghost" onClick={() => openModal(<EditMsg item={x} onSend={send} />)}>Sửa tin</Btn>{!x.done && <Btn sm v="ghost" onClick={() => markSent(x)}>Đánh dấu đã gửi</Btn>}</div></td>
+        <td className="whitespace-nowrap text-[13px]">{needsReview(x) && <Badge t="Tạm dừng nhắc · Chờ duyệt hủy" c="amber" />}{x.done ? <>Đã nhắc qua {x.done.channel}<br />{dmy(x.done.date)} · {x.done.by}</> : <span className="font-semibold text-[#92580e]">Chưa nhắc</span>}</td>
+        <td className="whitespace-nowrap">{!needsReview(x) && <div className="flex gap-1.5"><Btn sm disabled={!x.phone} onClick={() => send(x, 'zalo')}>Zalo</Btn><Btn sm v="ghost" disabled={!x.phone} onClick={() => send(x, 'sms')}>SMS</Btn><Btn sm v="ghost" onClick={() => openModal(<EditMsg item={x} onSend={send} />)}>Sửa tin</Btn>{!x.done && <Btn sm v="ghost" onClick={() => markSent(x)}>Đánh dấu đã gửi</Btn>}</div>}</td>
       </tr>)} />
       {!list.length && <p className="mt-3 text-sm text-slate-500">Không có việc cần nhắc{type ? ' trong mục này' : ''}.</p>}
     </>

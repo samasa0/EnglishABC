@@ -1,9 +1,11 @@
-import { useState } from 'react';
-import { Btn, Badge, Table, Form, Fld, In, Sel, Row2, H3, Note, useAsk } from '../ui.jsx';
+import { useMemo, useState } from 'react';
+import { Btn, Badge, Table, Form, Fld, In, Sel, Row2, H3, Note, Filter, paginate, useAsk } from '../ui.jsx';
 import { useStore } from '../store.jsx';
 import { R, U, CFG, fail } from '../lib/rules.js';
 import { by, vnd, dmy, ROLE, downloadXlsx, readTableFile } from '../lib/util.js';
+import { matchesStudent } from '../lib/enrollment-tools.js';
 import { Icon } from '../icons.jsx';
+import { lookup } from '../lib/management.js';
 import { ProfileView } from '../forms.jsx';
 import { Head } from './pages.jsx';
 import { publicData } from '../lib/site-data.js';
@@ -130,7 +132,7 @@ function StaffTermsForm({ col, id }) {
   );
 }
 
-export function Crud({ col, rows }) {
+export function Crud({ col, rows, extraStudent }) {
   const { db, user, openModal, act } = useStore();
   const M = MASTER[col], can = R.can(user, M.perm), ask = useAsk();
   const del = (id) => {
@@ -139,9 +141,10 @@ export function Crud({ col, rows }) {
     ask({ title: 'Bạn có chắc chắn muốn xóa?', message: `“${r.name || r.code}” sẽ bị xóa vĩnh viễn và không thể khôi phục.`, ok: 'Xóa', danger: true, onConfirm: () => act(() => R.deleteMaster(db, user, col, id), 'Đã xóa') });
   };
   return (
-    <Table head={[...M.cols.map((c) => c[1]), '']} rows={(rows || db[col] || []).map((r) => (
+    <Table head={[...M.cols.map((c) => c[1]), ...(extraStudent ? ['Lớp đang học'] : []), '']} rows={(rows || db[col] || []).map((r) => (
       <tr key={r.id}>
         {M.cols.map(([k, , f]) => <td key={k}>{f ? f(r, db) : r[k]}</td>)}
+        {extraStudent && <td>{extraStudent(r) || '—'}</td>}
         <td><div className="flex gap-1.5">
           {col === 'students' && <Btn v="ghost" sm onClick={() => openModal(<ProfileView id={r.id} />)}>Hồ sơ</Btn>}
           {can && teachingStaff.includes(col) && <Btn v="ghost" sm onClick={() => openModal(<StaffTermsForm col={col} id={r.id} />)}>Lịch rảnh & mức lương</Btn>}
@@ -189,19 +192,58 @@ function ImportStudents() {
   );
 }
 
-export function Students() {
-  const { db, user, openModal } = useStore();
-  const [q, setQ] = useState('');
-  const rows = db.students.filter((s) => !q || (s.name + s.code + s.phone).toLowerCase().includes(q.toLowerCase()));
+export function Students({ params }) {
+  const { db, user, openModal, ver } = useStore();
+  const [q, setQ] = useState(params.get('student') || '');
+  const [filters, setFilters] = useState({ branch: '', term: '', course: '', level: '', study: params.get('study') || '', status: '' });
+  const [page, setPage] = useState(1), [size, setSize] = useState(20);
+  const change = (key) => (e) => { setFilters((old) => ({ ...old, [key]: e.target.value })); setPage(1); };
+  const { index, debts, reserved, classes } = useMemo(() => {
+    const classes = lookup(db.classes), reserved = new Set(db.reservations.filter((r) => R.rvStatus(r) === 'Đang bảo lưu').map((r) => r.enrollmentId));
+    const index = new Map(), debts = new Set(R.receivables(db).map(({ e }) => e.id));
+    for (const e of db.enrollments) {
+      const cls = classes.get(e.classId);
+      if (!cls) continue;
+      if (!index.has(e.studentId)) index.set(e.studentId, []);
+      index.get(e.studentId).push({ e, cls });
+    }
+    return { index, debts, reserved, classes };
+  }, [db, ver]);
+  const scope = (row) => (!filters.branch || row.branchId === filters.branch) && (!filters.term || row.termId === filters.term) && (!filters.course || row.courseId === filters.course);
+  const rows = db.students.filter((student) => {
+    if (!matchesStudent(student, q) || (filters.level && student.level !== filters.level) || (filters.status && student.status !== filters.status)) return false;
+    const ens = (index.get(student.id) || []).filter(({ cls }) => scope(cls));
+    if (filters.study === 'studying') return ens.some(({ e, cls }) => e.status === 'Đã xác nhận' && cls.status === 'Đang học');
+    if (filters.study === 'reserved') return ens.some(({ e }) => reserved.has(e.id));
+    if (filters.study === 'completed') return ens.some(({ e }) => e.status === 'Hoàn thành');
+    if (filters.study === 'debt') return ens.some(({ e }) => debts.has(e.id));
+    const inScope = ens.length > 0 || (!filters.term && !filters.course && (!filters.branch || student.branchId === filters.branch));
+    if (filters.study === 'unassigned') return inScope && !ens.some(({ e }) => R.LIVE.includes(e.status));
+    return inScope;
+  });
+  const currentClasses = (student) => [...new Set((index.get(student.id) || [])
+    .filter(({ e, cls }) => scope(cls) && e.status === 'Đã xác nhận' && cls.status === 'Đang học')
+    .map(({ e }) => classes.get(e.classId).code))].join(', ');
+  const paged = paginate(rows, page, setPage, size);
   return (
     <>
       <Head title="Học viên">
-        <Btn v="ghost" className="no-print" onClick={() => downloadXlsx(`hoc-vien-${U.today()}`, [{ name: 'Học viên', header: 0, rows: [['Mã', 'Họ tên', 'Ngày sinh', 'Điện thoại', 'Email', 'Trình độ', 'Số dư', 'Trạng thái'], ...rows.map((s) => [s.code, s.name, s.dob, s.phone, s.email, s.level, s.sharedAcrossBranches ? '' : s.balance, s.status])] }])}><Icon name="file-xls" className="mr-1.5" /> Xuất Excel</Btn>
+        <Btn v="ghost" className="no-print" onClick={() => downloadXlsx(`hoc-vien-${U.today()}`, [{ name: 'Học viên', header: 0, rows: [['Mã', 'Họ tên', 'Ngày sinh', 'Điện thoại', 'Email', 'Trình độ', 'Số dư', 'Trạng thái', 'Lớp đang học'], ...rows.map((s) => [s.code, s.name, s.dob, s.phone, s.email, s.level, s.sharedAcrossBranches ? '' : s.balance, s.status, currentClasses(s)])] }])}><Icon name="file-xls" className="mr-1.5" /> Xuất Excel</Btn>
         {R.can(user, 'student') && <Btn v="ghost" className="no-print" onClick={() => openModal(<ImportStudents />)}><Icon name="upload" className="mr-1.5" /> Nhập từ Excel</Btn>}
         {R.can(user, 'student') && <Btn onClick={() => openModal(<EditForm col="students" />)}>+ Thêm học viên</Btn>}
       </Head>
-      <div className="mb-3.5"><In className="max-w-sm" placeholder="Tìm theo tên, mã, điện thoại…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
-      <Crud col="students" rows={rows} />
+      <div className="mb-4 flex flex-wrap gap-2">
+        <In type="search" className="max-w-sm" aria-label="Tìm học viên" placeholder="Tên, mã, số học viên hoặc phụ huynh…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <Filter aria-label="Chi nhánh học viên" value={filters.branch} onChange={change('branch')} ph="Tất cả chi nhánh" options={db.branches.map((b) => [b.id, b.name])} />
+        <Filter aria-label="Khóa học" value={filters.course} onChange={change('course')} ph="Tất cả khóa" options={db.courses.map((c) => [c.id, c.name])} />
+        <Filter aria-label="Đợt đào tạo" value={filters.term} onChange={change('term')} ph="Tất cả đợt" options={db.terms.map((t) => [t.id, t.name])} />
+        <Filter aria-label="Trình độ" value={filters.level} onChange={change('level')} ph="Mọi trình độ" options={lv} />
+        <Filter aria-label="Trạng thái hồ sơ" value={filters.status} onChange={change('status')} ph="Mọi hồ sơ" options={stOpt('Hoạt động', 'Ngừng')()} />
+        <Filter aria-label="Tình trạng học" value={filters.study} onChange={change('study')} ph="Mọi tình trạng học" options={ [['studying', 'Đang học'], ['reserved', 'Đang bảo lưu'], ['completed', 'Đã hoàn thành'], ['debt', 'Còn phải thu'], ['unassigned', 'Không có ghi danh hiệu lực trong phạm vi lọc']] } />
+        <Filter aria-label="Hồ sơ mỗi trang" value={size} onChange={(e) => { setSize(Number(e.target.value)); setPage(1); }} options={[20, 50, 100].map((n) => [n, n + ' hồ sơ/trang'])} />
+      </div>
+      <Crud col="students" rows={paged.rows} extraStudent={currentClasses} />
+      {paged.pager}
     </>
   );
 }

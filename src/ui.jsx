@@ -115,11 +115,11 @@ export function Confirm({ title, message, ok = 'Xác nhận', danger, onConfirm 
 export const useAsk = () => { const { openModal } = useStore(); return (o) => openModal(<Confirm {...o} />); };
 
 /* Hộp thoại có biểu mẫu */
-export function Form({ title, children, onSubmit, ok = 'Lưu', lg, confirm, celebrate, onDone, commitOpts }) {
+export function Form({ title, children, onSubmit, ok = 'Lưu', lg, confirm, celebrate, onDone, commitOpts, submitDisabled }) {
   const { closeModal, commit, toast } = useStore();
   const [err, setErr] = useState(''), [asking, setAsking] = useState(false);
   const submit = (e) => {
-    e.preventDefault(); if (!onSubmit) return;
+    e.preventDefault(); if (!onSubmit || submitDisabled) return;
     if (confirm && !asking) { setErr(''); setAsking(true); return; }
     try {
       const msg = onSubmit(new FormData(e.target));
@@ -152,12 +152,12 @@ export function Form({ title, children, onSubmit, ok = 'Lưu', lg, confirm, cele
             <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-amber-200 bg-amber-50 px-6 py-4">
               <span className="mr-auto font-semibold text-amber-900 text-sm flex items-center gap-1.5"><Icon name="triangle-exclamation" className="text-amber-600" />{confirm}</span>
               <Btn v="ghost" onClick={() => setAsking(false)}>Quay lại</Btn>
-              <Btn type="submit" autoFocus>Xác nhận</Btn>
+              <Btn type="submit" autoFocus disabled={submitDisabled}>Xác nhận</Btn>
             </div>
           ) : (
             <div className="flex justify-end gap-2.5 border-t border-[#e8eef9] bg-[#f8faff] px-6 py-4">
               <Btn v="ghost" onClick={closeModal}>{onSubmit ? 'Hủy' : 'Đóng'}</Btn>
-              {onSubmit && <Btn type="submit">{ok}</Btn>}
+              {onSubmit && <Btn type="submit" disabled={submitDisabled}>{ok}</Btn>}
             </div>
           )}
         </form>

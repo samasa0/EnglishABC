@@ -1,12 +1,14 @@
 import { isSystemManager } from './access.js';
-import { R } from './rules.js';
+import { R, U } from './rules.js';
 
 const tables = ['users', 'branches', 'rooms', 'courses', 'terms', 'teachers', 'students', 'classes', 'sessions', 'enrollments', 'payments', 'attendance', 'requests', 'reservations', 'leads'];
-const optionalTables = ['ledger', 'audit', 'expenses', 'remindLog', 'assistants'];
+const optionalTables = ['ledger', 'audit', 'expenses', 'remindLog', 'assistants', 'placements'];
 const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' && !!v.trim();
 const rows = (v) => Array.isArray(v) && v.every(object);
-const day = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const day = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && U.iso(U.parse(v)) === v;
+const time = (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+const optionalDay = (v) => v === undefined || v === null || v === '' || day(v);
 const money = (v) => Number.isSafeInteger(v) && v >= 0;
 
 // Kiểm tra cấu trúc khi đọc dữ liệu đã lưu để vẫn mở được bản cũ cần chỉnh sửa.
@@ -60,13 +62,15 @@ export function validateBackup(db) {
     optional('teachers', c.teacherId, 'Lớp học');
     optional('assistants', c.assistantId, 'Lớp học');
     check(!room || room.branchId === c.branchId, 'cơ sở của phòng học');
+    check(['Nháp', 'Mở đăng ký', 'Đang học', 'Kết thúc', 'Đã hủy'].includes(c.status), 'trạng thái lớp học');
+    check([c.startDate, c.endDate, c.finishedAt].every(optionalDay) && (!c.startDate || !c.endDate || c.startDate <= c.endDate), 'ngày của lớp học');
   }
   for (const s of db.sessions) {
     const c = find('classes', s.classId, 'Buổi học');
     const room = find('rooms', s.roomId, 'Buổi học');
     find('teachers', s.teacherId, 'Buổi học');
     optional('assistants', s.assistantId, 'Buổi học');
-    check(room.branchId === c.branchId && day(s.date) && text(s.start) && text(s.end) && s.start < s.end, 'lịch buổi học');
+    check(room.branchId === c.branchId && day(s.date) && time(s.start) && time(s.end) && s.start < s.end, 'lịch buổi học');
   }
   for (const st of db.students) {
     optional('branches', st.branchId, 'Học viên');
@@ -76,6 +80,13 @@ export function validateBackup(db) {
     find('classes', e.classId, 'Đăng ký học');
     find('students', e.studentId, 'Đăng ký học');
     check(money(e.fee) && (e.plan == null || rows(e.plan)), 'học phí đăng ký');
+    check([...R.LIVE, 'Bảo lưu', 'Đã chuyển lớp', 'Đã hủy'].includes(e.status), 'trạng thái đăng ký học');
+    check([e.createdAt, e.confirmedAt].every(optionalDay), 'ngày đăng ký hoặc ngày xác nhận');
+    if (e.plan?.length) {
+      const validPlan = e.plan.every((part, i) => day(part.due) && money(part.amount) && part.amount > 0
+        && (!i || e.plan[i - 1].due <= part.due));
+      check(validPlan && e.plan.reduce((sum, row) => sum + row.amount, 0) === e.fee, 'kế hoạch chia đợt học phí');
+    }
     if (e.settledFee !== undefined) check(R.hasExitSettlement(e) && e.settledFee <= e.fee, 'học phí đã chốt');
   }
   const receiptNumbers = new Set();
@@ -87,8 +98,14 @@ export function validateBackup(db) {
     receiptNumbers.add(number);
     if (p.afterExit === true) check(R.hasExitSettlement(e), 'phiếu thu công nợ lớp cũ');
   }
+  for (const item of db.placements || []) {
+    // Nguyện vọng cũ chỉ là lịch sử, học viên và danh mục liên quan có thể đã bị xóa hợp lệ.
+    check([item.studentId, item.branchId, item.courseId, item.termId].every(text) && day(item.createdAt)
+      && Array.isArray(item.days) && item.days.every((day) => Number.isInteger(day) && day >= 0 && day <= 6), 'nguyện vọng xếp lớp cũ');
+  }
   for (const r of db.requests) {
     check(object(r.data) && ['reserve', 'transfer', 'cancel', 'makeup'].includes(r.type), 'yêu cầu học vụ');
+    check(['Chờ duyệt', 'Đã duyệt', 'Từ chối', 'Đã hủy'].includes(r.status) && [r.createdAt, r.decidedAt].every(optionalDay), 'trạng thái hoặc ngày của yêu cầu học vụ');
     const e = find('enrollments', r.data.enrollmentId, 'Yêu cầu học vụ');
     check(e.studentId === r.studentId, 'học viên trong yêu cầu');
     if (r.type === 'transfer' && r.status === 'Chờ duyệt') find('classes', r.data.toClassId, 'Yêu cầu chuyển lớp');
@@ -103,10 +120,12 @@ export function validateBackup(db) {
     const r = optional('requests', a.makeupReq, 'Điểm danh học bù');
     const matchesClass = r ? r.type === 'makeup' && r.data.enrollmentId === e.id && r.data.targetSessionId === s.id : e.classId === s.classId;
     check(e.studentId === a.studentId && matchesClass, 'liên kết điểm danh');
+    check(R.ATTENDANCE.includes(a.status), 'trạng thái điểm danh');
   }
   for (const v of db.reservations) {
     const e = find('enrollments', v.enrollmentId, 'Phiếu bảo lưu');
-    check(e.studentId === v.studentId && money(v.credit) && day(v.expires), 'phiếu bảo lưu');
+    check(e.studentId === v.studentId && money(v.credit) && day(v.expires) && optionalDay(v.createdAt)
+      && ['Đang bảo lưu', 'Đã học lại', 'Hết hạn'].includes(v.status), 'phiếu bảo lưu');
   }
   for (const l of db.leads) {
     optional('students', l.studentId, 'Hồ sơ tư vấn');

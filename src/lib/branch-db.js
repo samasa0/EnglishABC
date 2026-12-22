@@ -1,9 +1,10 @@
 import { branchOfManager, leadBranch } from './access.js';
-import { R, RuleError, fail } from './rules.js';
+import { restrictAuditDetails } from './audit.js';
+import { R, U, RuleError, fail } from './rules.js';
 import { balanceHistory, refundLedger } from './balance.js';
 
 const operational = ['classes', 'sessions', 'students', 'enrollments', 'payments', 'attendance', 'requests', 'reservations', 'leads', 'expenses', 'ledger', 'remindLog'];
-const catalog = ['branches', 'rooms', 'courses', 'terms', 'teachers', 'assistants', 'audit', 'leadStaff'];
+const catalog = ['branches', 'rooms', 'courses', 'terms', 'teachers', 'assistants', 'audit', 'leadStaff', 'blockedExits', 'externalMakeupSeats'];
 const keyOf = (col, row) => col === 'remindLog' ? row.key : row.id;
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const lookup = (rows = []) => new Map(rows.map((row) => [row.id, row]));
@@ -24,7 +25,7 @@ function relations(db) {
     ...(r.data.toClassId ? [classBranch(r.data.toClassId)] : []),
     ...(r.data.targetSessionId ? [sessionBranch(r.data.targetSessionId)] : []),
   ];
-  return { classBranch, sessionBranch, enrollmentBranch, studentBranches, requestBranches };
+  return { sessions, classBranch, sessionBranch, enrollmentBranch, studentBranches, requestBranches };
 }
 
 const normalizedPhone = (value) => String(value || '').replace(/[^\d]/g, '').replace(/^84(?=\d{9,10}$)/, '0');
@@ -36,9 +37,18 @@ const maxStudentSeq = (db) => (db.students || []).reduce((m, s) => {
 
 export function branchView(db, user) {
   const branch = branchOfManager(user);
-  const { classBranch, sessionBranch, enrollmentBranch, studentBranches, requestBranches } = relations(db);
+  const { sessions, classBranch, sessionBranch, enrollmentBranch, studentBranches, requestBranches } = relations(db);
   const shared = (id) => (studentBranches.get(id)?.size || 0) > 1;
   const refunds = lookup(refundLedger(db, branch));
+  const today = U.today(), externalMakeupSeats = {};
+  for (const request of db.requests) {
+    if (request.type !== 'makeup') continue;
+    const id = request.data?.targetSessionId, session = sessions.get(id);
+    if (session && !session.held && sessionBranch(id) === branch && enrollmentBranch(request.data.enrollmentId) !== branch
+      && R.reservesMakeupSeat(db, request, session, today)) {
+      externalMakeupSeats[id] = (externalMakeupSeats[id] || 0) + 1;
+    }
+  }
   const view = {
     meta: { ...db.meta, receiptSeq: R.receiptSequence(db), studentSeq: maxStudentSeq(db) },
     users: db.users.filter((x) => x.id === user.id),
@@ -56,6 +66,8 @@ export function branchView(db, user) {
     enrollments: db.enrollments.filter((x) => classBranch(x.classId) === branch),
     payments: db.payments.filter((x) => enrollmentBranch(x.enrollmentId) === branch),
     attendance: db.attendance.filter((x) => sessionBranch(x.sessionId) === branch && enrollmentBranch(x.enrollmentId) === branch),
+    blockedExits: db.requests.filter((r) => r.status === 'Chờ duyệt' && ['reserve', 'transfer', 'cancel'].includes(r.type)
+      && enrollmentBranch(r.data.enrollmentId) === branch && requestBranches(r).some((id) => id !== branch)).map((r) => r.data.enrollmentId),
     requests: db.requests.filter((x) => requestBranches(x).every((b) => b === branch)
       || (x.type === 'makeup' && x.status === 'Đã duyệt' && x.data.done && enrollmentBranch(x.data.enrollmentId) === branch)),
     reservations: db.reservations.filter((x) => enrollmentBranch(x.enrollmentId) === branch),
@@ -69,7 +81,10 @@ export function branchView(db, user) {
       return [local];
     }),
     remindLog: (db.remindLog || []).filter((x) => enrollmentBranch(x.key.split(':')[1]) === branch),
-    audit: (db.audit || []).filter((x) => x.branchId === branch),
+    externalMakeupSeats,
+    audit: (db.audit || []).filter((x) => x.branchId === branch).map((row) => ({
+      ...row, details: restrictAuditDetails(row.details || [], user)
+    })),
   };
   return structuredClone(view);
 }
@@ -102,7 +117,7 @@ export function mergeBranchView(db, view, user) {
 
   const changes = new Map();
   const befores = new Map();
-  const { studentBranches, requestBranches } = relations(db);
+  const { requestBranches } = relations(db);
   for (const col of operational) {
     const key = (row) => keyOf(col, row);
     const before = new Map(base[col].map((x) => [key(x), x]));
@@ -127,10 +142,10 @@ export function mergeBranchView(db, view, user) {
   const beforeStudents = befores.get('students') || new Map();
   const beforeLedger = befores.get('ledger') || new Map();
   const touchedShared = new Set();
-  for (const [id] of studentChanges) if ((studentBranches.get(id)?.size || 0) > 1) touchedShared.add(id);
+  for (const [id] of studentChanges) if (beforeStudents.get(id)?.sharedAcrossBranches) touchedShared.add(id);
   for (const [id, row] of ledgerChanges) {
     const sid = row?.studentId || beforeLedger.get(id)?.studentId;
-    if (sid && (studentBranches.get(sid)?.size || 0) > 1) touchedShared.add(sid);
+    if (sid && beforeStudents.get(sid)?.sharedAcrossBranches) touchedShared.add(sid);
   }
   if (touchedShared.size) {
     const allClasses = new Map([...(db.classes || []).map((c) => [c.id, c]), ...[...(changes.get('classes') || []).values()].filter(Boolean).map((c) => [c.id, c])]);

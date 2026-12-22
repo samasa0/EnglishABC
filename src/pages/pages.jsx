@@ -1,10 +1,16 @@
-import { useState } from 'react';
-import { canPage, branchOfManager } from '../lib/access.js';
+import { useEffect, useMemo, useState } from 'react';
+import { canPage, branchOfManager, isSystemManager } from '../lib/access.js';
+import { AUDIT_COLUMNS, AUDIT_TYPES, AUDIT_RETENTION, localAuditDay, retentionCutoff, retentionDays } from '../lib/audit.js';
+import { auditExportRows, queryAudit, readAuditDetails } from '../lib/audit-archive.js';
+import { classCounts, lookup, matchesText, opensSoon, route } from '../lib/management.js';
+import { enrollmentSeats } from '../lib/enrollment-tools.js';
+import { ProfileView } from '../forms.jsx';
 import { CountUp } from '../fx.jsx';
 import { paginate, useAsk, Btn, LinkBtn, Badge, Card, Note, H3, Bar, Meter, Table, In, Sel, Filter, Form, Fld } from '../ui.jsx';
 import { useStore } from '../store.jsx';
 import { R, U, CFG } from '../lib/rules.js';
-import { by, vnd, dmy, TYPE, ROLE, reqDesc, enLabel, canViewClass, downloadXlsx, printReceipt, printResultSlips, printCertificate } from '../lib/util.js';
+import { listRequests, matchesStudent, newestClasses, searchKey } from '../lib/enrollment-tools.js';
+import { by, vnd, dmy, TYPE, ROLE, reqDesc, canViewClass, downloadXlsx, printReceipt, printResultSlips, printCertificate } from '../lib/util.js';
 import { BulkShiftForm, DiscountForm, PlanForm, CancelForm, RescheduleForm, ReassignTeacherForm, ResumeForm, VoidForm, RefundForm, FinishForm, NewClassForm, ClassEditForm, ClassCapacityForm, ScheduleForm, EnrollForm, PayForm, ReserveForm, TransferForm, MakeupForm, RejectForm } from '../forms.jsx';
 import { Icon } from '../icons.jsx';
 import { GroupedBarChart, HorizontalBarChart, FunnelChart, RingGauge } from '../charts.jsx';
@@ -17,9 +23,35 @@ export const Head = ({ title, children }) => (
     <div className="flex flex-wrap items-center gap-2">{children}</div>
   </div>
 );
-const Stu = ({ id }) => { const { db } = useStore(); const s = by(db, 'students', id); return <span className="font-semibold text-[#0f172a]">{s.name} <span className="text-[13px] font-normal text-[#64748b]">({s.code})</span></span>; };
+const Stu = ({ id }) => {
+  const { db, user, openModal } = useStore(), student = by(db, 'students', id);
+  if (!student.id) return '—';
+  const label = <>{student.name} <span className="text-[13px] font-normal text-[#64748b]">({student.code})</span></>;
+  return canPage(user, 'students')
+    ? <button type="button" className="cursor-pointer text-left font-semibold text-blue-800 hover:underline" onClick={() => openModal(<ProfileView id={id} />)}>{label}</button>
+    : <span className="font-semibold text-[#0f172a]">{label}</span>;
+};
 const Muted = ({ children }) => <span className="text-[13px] text-[#64748b]">{children}</span>;
 const statuses = (a) => a.map((s) => [s, s]);
+const ENROLLMENT_STATUSES = ['Chờ đóng phí', 'Đã xác nhận', 'Bảo lưu', 'Đã chuyển lớp', 'Hoàn thành', 'Đã hủy'];
+
+function EnrollmentStatus({ db, enrollment, pendingExit }) {
+  const { user } = useStore();
+  const deadline = R.holdDeadline(db, enrollment);
+  return (
+    <>
+      <Badge t={enrollment.status} />
+      {deadline && <p className={`mt-1 whitespace-nowrap text-xs ${deadline < U.today() ? 'text-rose-700' : 'text-slate-600'}`}>
+        Hạn giữ chỗ <time dateTime={deadline}>{dmy(deadline)}</time>
+      </p>}
+      {pendingExit && <p className="mt-1 whitespace-nowrap text-xs font-semibold text-amber-800">
+        {pendingExit.external ? 'Có yêu cầu liên cơ sở chờ duyệt' : canPage(user, 'requests')
+          ? <a className="underline" href={route('requests', { request: pendingExit.id })}>{pendingExit.type === 'cancel' ? 'Chờ duyệt hủy' : 'Chờ duyệt ' + TYPE[pendingExit.type].toLocaleLowerCase('vi')}</a>
+          : pendingExit.type === 'cancel' ? 'Chờ duyệt hủy' : 'Chờ duyệt ' + TYPE[pendingExit.type].toLocaleLowerCase('vi')}
+      </p>}
+    </>
+  );
+}
 
 /* ---------------- Tổng quan ---------------- */
 /* ---------------- Việc cần làm hôm nay ---------------- */
@@ -159,19 +191,19 @@ export function Dashboard() {
     );
   }
 
-  const rev = db.payments.filter((p) => p.type === 'Thu' && !p.voided && p.date.startsWith(month)).reduce((s, p) => s + p.amount, 0);
+  const rev = db.payments.filter((p) => p.type === 'Thu' && !p.voided && p.date.startsWith(month) && p.date <= today).reduce((s, p) => s + p.amount, 0);
   const runningClassIds = new Set(db.classes.filter((c) => c.status === 'Đang học').map((c) => c.id));
   const activeStudents = new Set(db.enrollments.filter((e) => e.status === 'Đã xác nhận' && runningClassIds.has(e.classId)).map((e) => e.studentId)).size;
-  const debt = db.enrollments.filter((e) => R.canCollect(e) && by(db, 'classes', e.classId).status !== 'Đã hủy').reduce((s, e) => s + R.due(db, e), 0);
+  const debt = R.receivables(db).reduce((sum, row) => sum + row.due, 0);
   const pendingRequests = db.requests.filter((r) => r.status === 'Chờ duyệt').length;
 
   const stat = [
-    { label: 'Lớp đang học', val: runningClassIds.size, icon: 'fa-chalkboard-user', href: '#/app/classes' },
-    { label: 'Lớp mở tuyển sinh', val: db.classes.filter((c) => c.status === 'Mở đăng ký').length, icon: 'fa-bullhorn', href: '#/app/classes' },
-    { label: 'Học viên đang học', val: activeStudents, icon: 'fa-user-graduate', href: '#/app/students' },
-    { label: 'Thu trong tháng', val: rev, isVnd: true, icon: 'fa-sack-dollar', href: '#/app/payments' },
-    { label: 'Còn phải thu', val: debt, isVnd: true, icon: 'fa-hourglass-half', href: '#/app/enrollments' },
-    { label: 'Yêu cầu chờ duyệt', val: pendingRequests, icon: 'fa-envelope-open-text', badge: pendingRequests > 0, href: '#/app/requests' },
+    { label: 'Lớp đang học', val: runningClassIds.size, icon: 'fa-chalkboard-user', href: route('classes', { status: 'Đang học' }) },
+    { label: 'Lớp mở tuyển sinh', val: db.classes.filter((c) => c.status === 'Mở đăng ký').length, icon: 'fa-bullhorn', href: route('classes', { status: 'Mở đăng ký' }) },
+    { label: 'Học viên đang học', val: activeStudents, icon: 'fa-user-graduate', href: route('students', { study: 'studying' }) },
+    { label: 'Thu trong tháng', val: rev, isVnd: true, icon: 'fa-sack-dollar', href: route('payments', { tab: 'receipts', from: month + '-01', to: today, receipt: 'paid' }) },
+    { label: 'Còn phải thu', val: debt, isVnd: true, icon: 'fa-hourglass-half', href: canPage(user, 'payments') ? '#/app/payments' : '#/app/enrollments?view=receivable' },
+    { label: 'Yêu cầu chờ duyệt', val: pendingRequests, icon: 'fa-envelope-open-text', badge: pendingRequests > 0, href: route('requests', { status: 'Chờ duyệt' }) },
   ];
 
   const risk = db.classes.filter((c) => c.status === 'Mở đăng ký'), ts = db.sessions.filter((s) => s.date === today && R.isActiveSession(db, s)).sort((a, b) => a.start.localeCompare(b.start));
@@ -310,30 +342,43 @@ function ClassStatus({ status }) {
   );
 }
 
-export function Classes() {
-  const { db, user, act, openModal } = useStore(), ask = useAsk();
-  const [cb, setCb] = useState(''), [ct, setCt] = useState(''), [cs, setCs] = useState('');
-  const list = db.classes.filter((c) => (!cb || c.branchId === cb) && (!ct || c.termId === ct) && (!cs || c.status === cs)).sort((a, b) => a.code.localeCompare(b.code));
+export function Classes({ params }) {
+  const { db, user, act, openModal, ver } = useStore(), ask = useAsk();
+  const [cb, setCb] = useState(params.get('branch') || ''), [ct, setCt] = useState(params.get('term') || ''), [cs, setCs] = useState(params.get('status') || '');
+  const [query, setQuery] = useState(''), [course, setCourse] = useState(params.get('course') || ''), [view, setView] = useState(params.get('view') || '');
+  const [page, setPage] = useState(1);
+  const counts = useMemo(() => classCounts(db), [db, ver]);
+  const list = newestClasses(db.classes.filter((c) => (!cb || c.branchId === cb) && (!ct || c.termId === ct) && (!cs || c.status === cs)
+    && (!course || c.courseId === course) && (!view || (view === 'receiving' ? ['Mở đăng ký', 'Đang học'].includes(c.status) : opensSoon(c, counts.get(c.id)?.confirmed || 0)))
+    && matchesText(query, c.code, by(db, 'courses', c.courseId).name, by(db, 'teachers', c.teacherId).name)));
+  const { rows, pager } = paginate(list, page, setPage, 20);
   return (
     <>
       <Head title="Quản lý lớp học">{R.can(user, 'klass') && <Btn onClick={() => openModal(<NewClassForm />)}>+ Tạo lớp mới</Btn>}</Head>
       <Note>Lớp chỉ được <b>xác nhận mở</b> khi đủ sĩ số tối thiểu đã xác nhận (đóng ≥ {CFG.minPaidPct * 100}% học phí); sĩ số tối đa chỉnh riêng theo từng lớp và không vượt quá sức chứa phòng học liên kết.</Note>
       <div className="mb-4 flex flex-wrap gap-2.5">
-        <Filter value={cb} onChange={(e) => setCb(e.target.value)} ph="Tất cả chi nhánh" options={db.branches.map((b) => [b.id, b.name])} />
-        <Filter value={ct} onChange={(e) => setCt(e.target.value)} ph="Tất cả đợt" options={db.terms.map((t) => [t.id, t.name])} />
-        <Filter value={cs} onChange={(e) => setCs(e.target.value)} ph="Tất cả trạng thái" options={statuses(['Nháp', 'Mở đăng ký', 'Đang học', 'Kết thúc', 'Đã hủy'])} />
+        <In type="search" className="max-w-xs" aria-label="Tìm lớp học" placeholder="Mã lớp, khóa học hoặc giáo viên…" value={query} onChange={(e) => { setQuery(e.target.value); setPage(1); }} />
+        <Filter aria-label="Mức độ sẵn sàng" value={view} onChange={(e) => { setView(e.target.value); setPage(1); }} ph="Mọi lớp" options={ [['shortage', 'Sắp khai giảng, thiếu sĩ số'], ['receiving', 'Lớp đang nhận ghi danh']] } />
+        <Filter aria-label="Khóa học" value={course} onChange={(e) => { setCourse(e.target.value); setPage(1); }} ph="Tất cả khóa học" options={db.courses.map((c) => [c.id, c.name])} />
+        <Filter aria-label="Chi nhánh" value={cb} onChange={(e) => { setCb(e.target.value); setPage(1); }} ph="Tất cả chi nhánh" options={db.branches.map((b) => [b.id, b.name])} />
+        <Filter aria-label="Đợt đào tạo" value={ct} onChange={(e) => { setCt(e.target.value); setPage(1); }} ph="Tất cả đợt" options={db.terms.map((t) => [t.id, t.name])} />
+        <Filter aria-label="Trạng thái lớp" value={cs} onChange={(e) => { setCs(e.target.value); setPage(1); }} ph="Tất cả trạng thái" options={statuses(['Nháp', 'Mở đăng ký', 'Đang học', 'Kết thúc', 'Đã hủy'])} />
       </div>
-      <Table head={['Lớp', 'Khóa học', 'Chi nhánh', 'Đợt', 'Lịch học', 'Sĩ số', 'Trạng thái', '']} rows={list.map((c) => {
-        const conf = R.confirmed(db, c.id).length, live = R.live(db, c.id).length, max = R.classMax(c), minNeed = R.classMin(c);
+      <Table head={['Lớp', 'Khóa học', 'Chi nhánh', 'Đợt', 'Lịch học', 'Sĩ số', 'Trạng thái', 'Còn phải thu', '']} rows={rows.map((c) => {
+        const { confirmed: conf = 0, occupied: live = 0, waiting = 0, receivable = 0 } = counts.get(c.id) || {};
+        const max = R.classMax(c), minNeed = R.classMin(c);
+        const open = ['Mở đăng ký', 'Đang học'].includes(c.status);
+        const days = c.startDate ? Math.round((U.parse(c.startDate) - U.parse(U.today())) / 864e5) : null;
         return (
           <tr key={c.id}>
             <td className="font-bold text-slate-900">{c.code}</td>
             <td>{by(db, 'courses', c.courseId).name}</td>
             <td>{by(db, 'branches', c.branchId).name}</td>
             <td className="whitespace-nowrap font-medium text-slate-700">{by(db, 'terms', c.termId).name || '—'}</td>
-            <td>{R.scheduleText(c)}<br /><Muted>{c.roomId ? `${by(db, 'rooms', c.roomId).name} · ${by(db, 'teachers', c.teacherId).name}` : ''}</Muted></td>
-            <td className="min-w-40">{live}/{max} <Muted>(xác nhận {conf}, tối thiểu {minNeed})</Muted><Meter v={conf} min={minNeed} /></td>
-            <td><ClassStatus status={c.status} /></td>
+            <td>{R.scheduleText(c)}{c.startDate && <div>Khai giảng {dmy(c.startDate)}{c.status === 'Mở đăng ký' && days !== null && <Muted> · {days < 0 ? 'qua ' + Math.abs(days) + ' ngày' : days ? 'còn ' + days + ' ngày' : 'hôm nay'}</Muted>}</div>}<Muted>{c.roomId ? `${by(db, 'rooms', c.roomId).name} · ${by(db, 'teachers', c.teacherId).name}` : ''}</Muted></td>
+            <td className="min-w-40">{live}/{max} <Muted>(xác nhận {conf}, tối thiểu {minNeed})</Muted><Meter v={conf} min={minNeed} />{open && <Muted>Chờ phí {waiting} · Còn {enrollmentSeats(db, c)} chỗ</Muted>}</td>
+            <td><ClassStatus status={c.status} />{c.status === 'Mở đăng ký' && <div><Muted>{conf < minNeed ? 'Thiếu ' + (minNeed - conf) + ' xác nhận' : 'Đủ sĩ số, cần kiểm tra lịch'}</Muted></div>}</td>
+            <td className="whitespace-nowrap">{vnd(receivable)}</td>
             <td><div className="flex gap-1.5"><LinkBtn v="ghost" sm href={`#/app/class/${c.id}`}>Chi tiết</LinkBtn>
               {R.can(user, 'klass') && c.status === 'Nháp' && <Btn v="ghost" sm onClick={() => openModal(<ClassEditForm id={c.id} />)}>Sửa</Btn>}
               {R.can(user, 'klass') && ['Nháp', 'Đã hủy'].includes(c.status) && <Btn v="ghost" sm onClick={() => ask({ title: 'Bạn có chắc chắn muốn xóa lớp?', message: `Lớp ${c.code} sẽ bị xóa vĩnh viễn. Chỉ xóa được lớp chưa có dữ liệu đăng ký.`, ok: 'Xóa lớp', danger: true, onConfirm: () => act(() => R.deleteClass(db, user, c.id)) })}>Xóa</Btn>}
@@ -341,15 +386,21 @@ export function Classes() {
           </tr>
         );
       })} />
+      {pager}
     </>
   );
 }
 
 export function ClassDetail({ id }) {
   const { db, user, act, openModal } = useStore(), ask = useAsk();
+  const [studentQuery, setStudentQuery] = useState(''), [studentStatus, setStudentStatus] = useState('current');
   const c = by(db, 'classes', id);
   if (!c.id) return <><Head title="Không tìm thấy lớp" /><LinkBtn v="ghost" href="#/app/classes">← Danh sách lớp</LinkBtn></>;
-  const co = by(db, 'courses', c.courseId), ss = R.sessions(db, id), ens = db.enrollments.filter((e) => e.classId === id), conf = R.confirmed(db, id).length;
+  const co = by(db, 'courses', c.courseId), ss = R.sessions(db, id), conf = R.confirmed(db, id).length;
+  const ens = db.enrollments.filter((e) => e.classId === id
+    && (!studentStatus || (studentStatus === 'current' ? R.LIVE.includes(e.status) : e.status === studentStatus))
+    && matchesStudent(by(db, 'students', e.studentId), studentQuery));
+  const pendingExit = R.pendingExitRequests(db);
   const k = R.can(user, 'klass'), en = R.can(user, 'enroll'), open = ['Mở đăng ký', 'Đang học'].includes(c.status), pre = ['Nháp', 'Mở đăng ký'].includes(c.status);
   const canCancel = pre || (c.status === 'Đang học' && R.held(db, id) === 0 && conf === 0);
   const hasUnheld = ss.some((s) => !s.held);
@@ -358,7 +409,7 @@ export function ClassDetail({ id }) {
     <>
       <Head title={<><span>Lớp {c.code}</span><ClassStatus status={c.status} /></>}>
         <LinkBtn v="ghost" href="#/app/classes">← Danh sách</LinkBtn>
-        {en && open && <Btn onClick={() => openModal(<EnrollForm cid={id} />)}>+ Đăng ký học viên</Btn>}
+        {en && open && <Btn disabled={!enrollmentSeats(db, c)} onClick={() => openModal(<EnrollForm cid={id} />)}>+ Đăng ký học viên</Btn>}
         {k && pre && <Btn v="ghost" onClick={() => openModal(<ScheduleForm id={id} />)}>{ss.length ? 'Sửa lịch' : 'Xếp lịch'}</Btn>}
         {k && c.status === 'Đang học' && hasUnheld && <Btn v="ghost" onClick={() => openModal(<ReassignTeacherForm id={id} />)}>Đổi giáo viên</Btn>}
         {k && c.status === 'Nháp' && <Btn onClick={() => ask({ title: 'Mở đăng ký cho lớp này?', message: 'Sau khi mở, nhân viên ghi danh có thể đăng ký học viên vào lớp.', ok: 'Mở đăng ký', onConfirm: () => act(() => R.openRegistration(db, user, id), 'Lớp đã mở đăng ký') })}>Mở đăng ký</Btn>}
@@ -388,6 +439,7 @@ export function ClassDetail({ id }) {
               <span className="text-4xl font-extrabold text-[#132347] tracking-tight">{R.live(db, id).length}</span>
               <span className="text-[#64748b] font-semibold text-sm">/ {R.classMax(c)} học viên</span>
             </div>
+            {open && <p className="mt-1 text-sm text-slate-600">{c.status === 'Đang học' && R.held(db, id) > CFG.lateJoin ? 'Đã qua thời hạn nhận học viên mới' : 'Còn ' + enrollmentSeats(db, c) + ' chỗ có thể nhận'}</p>}
             <p className="my-1.5 text-sm text-[#475569]">Đã xác nhận: <b className="text-[#132347]">{conf}</b> / tối thiểu {R.classMin(c)}</p>
             <Meter v={conf} min={R.classMin(c)} />
           </div>
@@ -395,9 +447,29 @@ export function ClassDetail({ id }) {
         </Card>
       </div>
       <H3>Học viên trong lớp ({ens.length})</H3>
+      <div className="mb-3 flex flex-wrap gap-2.5">
+        <In type="search" className="max-w-xs" aria-label="Tìm học viên trong lớp" placeholder="Tìm tên, mã học viên hoặc điện thoại…"
+          value={studentQuery} onChange={(e) => setStudentQuery(e.target.value)} />
+        <Filter aria-label="Trạng thái đăng ký trong lớp" value={studentStatus} onChange={(e) => setStudentStatus(e.target.value)}
+          ph="Mọi trạng thái" options={[['current', 'Ghi danh còn hiệu lực'], ...statuses(ENROLLMENT_STATUSES)]} />
+      </div>
       <Table head={['Học viên', 'Trạng thái', 'Học phí', 'Đã đóng', 'Còn nợ', '']} right={[2, 3, 4]} rows={ens.map((e) => {
         const live = R.COLLECTIBLE.includes(e.status), collectible = R.canCollect(e), debtAmt = collectible ? R.due(db, e) : 0;
-        return <tr key={e.id}><td><Stu id={e.studentId} /></td><td><Badge t={e.status} /></td><td className="text-right font-medium text-[#132347]">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) ? <div className="text-[13px] text-[#64748b]">Phí các buổi đã học</div> : e.discount && <div className="text-[13px] text-[#5c6f91]" title={e.discount.reason}>giảm {vnd(e.discount.amount)}</div>}</td><td className="text-right font-medium text-[#132347]">{vnd(R.paid(db, e.id))}</td><td className={`text-right font-semibold ${debtAmt > 0 ? 'text-[#b42c43]' : 'text-[#64748b]'}`}>{vnd(debtAmt)}</td><td><div className="flex flex-wrap justify-end gap-1.5">{R.can(user, 'pay') && collectible && debtAmt > 0 && <Btn sm onClick={() => openModal(<PayForm eid={e.id} />)}>Thu phí</Btn>}{R.can(user, 'discount') && live && (debtAmt > 0 || e.discount) && <Btn sm v="ghost" onClick={() => openModal(<DiscountForm eid={e.id} />)}>Giảm giá</Btn>}</div></td></tr>;
+        const cancellable = R.can(user, 'request') && open && ['Chờ đóng phí', 'Đã xác nhận'].includes(e.status);
+        return (
+          <tr key={e.id}>
+            <td><Stu id={e.studentId} /></td>
+            <td><EnrollmentStatus db={db} enrollment={e} pendingExit={pendingExit.get(e.id)} /></td>
+            <td className="text-right font-medium text-[#132347]">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) ? <div className="text-[13px] text-[#64748b]">Phí các buổi đã học</div> : e.discount && <div className="text-[13px] text-[#5c6f91]" title={e.discount.reason}>giảm {vnd(e.discount.amount)}</div>}</td>
+            <td className="text-right font-medium text-[#132347]">{vnd(R.paid(db, e.id))}</td>
+            <td className={`text-right font-semibold ${debtAmt > 0 ? 'text-[#b42c43]' : 'text-[#64748b]'}`}>{vnd(debtAmt)}</td>
+            <td><div className="flex flex-wrap justify-end gap-1.5">
+              {R.can(user, 'pay') && collectible && debtAmt > 0 && <Btn sm onClick={() => openModal(<PayForm eid={e.id} />)}>Thu phí</Btn>}
+              {R.can(user, 'discount') && live && (debtAmt > 0 || e.discount) && <Btn sm v="ghost" onClick={() => openModal(<DiscountForm eid={e.id} />)}>Giảm giá</Btn>}
+              {cancellable && !pendingExit.has(e.id) && <Btn sm v="ghost" onClick={() => openModal(<CancelForm eid={e.id} />)}>Hủy đăng ký</Btn>}
+            </div></td>
+          </tr>
+        );
       })} />
       <H3>Các buổi học ({ss.length})</H3>
       <Table head={['Buổi', 'Ngày', 'Thứ', 'Giờ', 'Phòng', 'Giáo viên', 'Trợ giảng', 'Trạng thái', '']} rows={ss.map((s) => <tr key={s.id}><td className="font-semibold text-[#52627e]">{s.no}</td><td>{dmy(s.date)}</td><td>{U.DOW[U.dow(s.date)]}</td><td><span className="font-medium text-[#132347]">{s.start}-{s.end}</span></td><td>{by(db, 'rooms', s.roomId).name}</td><td>{by(db, 'teachers', s.teacherId).name}</td><td>{R.by(db, 'assistants', s.assistantId)?.name || '—'}</td><td><div className="flex flex-wrap gap-1">{s.held ? <Badge t="Đã học" /> : c.status === 'Kết thúc' ? <Badge t="Không tổ chức" c="gray" /> : c.status === 'Đang học' && s.date < U.today() ? <Badge t="Chưa điểm danh" c="red" /> : s.date < U.today() ? <Badge t="Quá ngày dự kiến" c="amber" /> : <Badge t="Sắp tới" />}{s.history && s.history.length > 0 && <span title={`Đổi lần cuối: ${s.history[s.history.length - 1].reason}`}><Badge t="Đã đổi" c="amber" /></span>}</div></td><td>{k && !s.held && ['Mở đăng ký', 'Đang học'].includes(c.status) && <Btn v="ghost" sm onClick={() => openModal(<RescheduleForm sid={s.id} />)}>Đổi buổi</Btn>}</td></tr>)} />
@@ -406,62 +478,131 @@ export function ClassDetail({ id }) {
 }
 
 /* ---------------- Đăng ký học & học phí ---------------- */
-export function Enrollments() {
-  const { db, user, openModal } = useStore();
-  const [q, setQ] = useState(''), [es, setEs] = useState('');
-  const rows = db.enrollments.filter((e) => (!es || e.status === es) && (!q || enLabel(db, e).toLowerCase().includes(q.toLowerCase()))).slice().reverse();
+const DEBT_VIEWS = [['training', 'Lớp đang học hoặc đã kết thúc'], ['recruiting', 'Lớp đang mở tuyển'],
+  ['late', 'Đợt học phí quá hạn'], ['near', 'Đợt học phí sắp đến hạn'], ['alerts', 'Đợt quá hạn hoặc sắp đến hạn']];
+const installmentState = (view) => view === 'late' ? 'Quá hạn' : view === 'near' ? 'Sắp đến hạn' : view === 'alerts' ? 'alerts' : '';
+const debtScope = (row, view) => {
+  if (!row) return false;
+  if (view === 'training') return ['Đang học', 'Kết thúc'].includes(row.cls.status);
+  if (view === 'recruiting') return row.recruiting;
+  return true;
+};
+const expandInstallments = (items, view) => items.flatMap((item) => {
+  const state = installmentState(view);
+  return state ? item.debt?.plan.filter((part) => (state === 'alerts' ? ['Quá hạn', 'Sắp đến hạn'].includes(part.state) : part.state === state)).map((part) => ({ ...item, part })) || [] : [item];
+});
+
+export function Enrollments({ params }) {
+  const { db, user, openModal, ver } = useStore();
+  const [q, setQ] = useState(''), [es, setEs] = useState(''), [termId, setTermId] = useState('');
+  const [branch, setBranch] = useState(''), [view, setView] = useState(params.get('view') || '');
+  const [page, setPage] = useState(1), [focus, setFocus] = useState(params.get('enrollment') || '');
+  const classes = useMemo(() => lookup(db.classes), [db, ver]);
+  const students = useMemo(() => lookup(db.students), [db, ver]);
+  const due = useMemo(() => new Map(R.receivables(db).map((row) => [row.e.id, row])), [db, ver]);
+  const today = U.today();
+  const list = db.enrollments.filter((e) => {
+    const cls = classes.get(e.classId), deadline = view === 'hold' && R.holdDeadline(db, e);
+    const visible = !view || (view === 'hold' ? deadline >= today && deadline <= U.addDays(today, 2) : debtScope(due.get(e.id), view));
+    return visible && (!focus || e.id === focus) && (!es || e.status === es) && (!termId || cls?.termId === termId)
+      && (!branch || cls?.branchId === branch) && matchesStudent(students.get(e.studentId) || {}, q, cls?.code);
+  }).reverse();
+  const { rows, pager } = paginate(expandInstallments(list.map((e) => ({ e, debt: due.get(e.id) })), view), page, setPage, 20);
   const canPay = R.can(user, 'pay'), canReq = R.can(user, 'request');
+  const pendingExit = R.pendingExitRequests(db);
   return (
     <>
       <Head title="Quản lý đăng ký học" />
-      <Note>Đăng ký mới được tạo tại <b>Lớp học → chi tiết lớp → Đăng ký học viên</b>. Bảo lưu, chuyển lớp, học bù tạo yêu cầu chờ Quản lý đào tạo duyệt.</Note>
-      <div className="mb-4 flex flex-wrap gap-2.5"><In className="max-w-xs" placeholder="Tìm học viên / lớp…" value={q} onChange={(e) => setQ(e.target.value)} /><Filter value={es} onChange={(e) => setEs(e.target.value)} ph="Mọi trạng thái" options={statuses(['Chờ đóng phí', 'Đã xác nhận', 'Bảo lưu', 'Đã chuyển lớp', 'Hoàn thành', 'Đã hủy'])} /></div>
-      <Table head={['Học viên', 'Lớp', 'Học phí', 'Đã đóng', 'Còn nợ', 'Trạng thái', '']} right={[2, 3, 4]} rows={rows.map((e) => {
-        const live = ['Chờ đóng phí', 'Đã xác nhận'].includes(e.status), coll = R.canCollect(e), running = by(db, 'classes', e.classId).status === 'Đang học', debtAmt = coll ? R.due(db, e) : 0;
+      <Note>Đăng ký mới được tạo tại <b>Lớp học → chi tiết lớp → Đăng ký học viên</b>. Quản lý đào tạo duyệt các yêu cầu bảo lưu, chuyển lớp, học bù và hủy đăng ký.</Note>
+      <div className="mb-4 flex flex-wrap gap-2.5">
+        <In type="search" className="max-w-xs" aria-label="Tìm đăng ký học" placeholder="Tên, mã học viên, điện thoại, mã lớp…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        {focus && <Btn sm v="ghost" onClick={() => { setFocus(''); setPage(1); }}>Xem mọi đăng ký</Btn>}
+        <Filter aria-label="Chi nhánh" value={branch} onChange={(e) => { setBranch(e.target.value); setPage(1); }} ph="Tất cả chi nhánh" options={db.branches.map((b) => [b.id, b.name])} />
+        <Filter aria-label="Đợt đào tạo" value={termId} onChange={(e) => { setTermId(e.target.value); setPage(1); }} ph="Tất cả đợt" options={db.terms.map((term) => [term.id, term.name])} />
+        <Filter aria-label="Trạng thái đăng ký" value={es} onChange={(e) => { setEs(e.target.value); setPage(1); }} ph="Mọi trạng thái" options={statuses(ENROLLMENT_STATUSES)} />
+        <Filter aria-label="Việc cần xử lý" value={view} onChange={(e) => { setView(e.target.value); setPage(1); }} ph="Mọi đăng ký" options={[['hold', 'Sắp hết hạn giữ chỗ'], ['receivable', 'Còn phải thu'], ...DEBT_VIEWS]} />
+      </div>
+      <Table head={['Học viên', 'Lớp', 'Đợt đào tạo', 'Học phí', 'Đã đóng', 'Còn nợ', 'Trạng thái', '']} right={[3, 4, 5]} rows={rows.map(({ e, part, debt }) => {
+        const cls = classes.get(e.classId);
+        const live = ['Chờ đóng phí', 'Đã xác nhận'].includes(e.status), coll = R.canCollect(e), running = cls?.status === 'Đang học', debtAmt = debt?.due || 0;
+        const exitRequest = pendingExit.get(e.id), canRequestExit = canReq && !exitRequest;
         return (
-          <tr key={e.id}><td><Stu id={e.studentId} /></td><td>{canViewClass(user) ? <a className="text-[#3458c4] font-semibold hover:text-[#2a49aa]" href={`#/app/class/${e.classId}`}>{by(db, 'classes', e.classId).code}</a> : by(db, 'classes', e.classId).code}</td><td className="text-right font-medium text-[#132347]">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) && <div className="text-[13px] text-[#64748b]">Phí các buổi đã học</div>}</td><td className="text-right font-medium text-[#132347]">{vnd(R.paid(db, e.id))}</td><td className={`text-right font-semibold ${debtAmt > 0 ? 'text-[#b42c43]' : 'text-[#64748b]'}`}>{coll ? vnd(debtAmt) : '—'}</td><td><Badge t={e.status} /></td>
+          <tr key={part ? e.id + '-' + part.no : e.id}><td><Stu id={e.studentId} /></td><td>{canViewClass(user) ? <a className="text-[#3458c4] font-semibold hover:text-[#2a49aa]" href={`#/app/class/${e.classId}`}>{cls?.code}</a> : cls?.code}</td><td className="whitespace-nowrap">{by(db, 'terms', cls?.termId).name || '—'}</td><td className="text-right font-medium text-[#132347]">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) && <div className="text-[13px] text-[#64748b]">Phí các buổi đã học</div>}</td><td className="text-right font-medium text-[#132347]">{vnd(R.paid(db, e.id))}</td><td className={`text-right font-semibold ${debtAmt > 0 ? 'text-[#b42c43]' : 'text-[#64748b]'}`}>{coll ? vnd(debtAmt) : '—'}{part && <div><Muted>Đợt {part.no} · {dmy(part.due)} · {vnd(part.short)}</Muted></div>}</td><td><EnrollmentStatus db={db} enrollment={e} pendingExit={exitRequest} /></td>
             <td><div className="flex flex-wrap gap-1.5">
               {canPay && coll && R.due(db, e) > 0 && <Btn sm onClick={() => openModal(<PayForm eid={e.id} />)}>Thu phí</Btn>}
               {R.can(user, 'discount') && R.COLLECTIBLE.includes(e.status) && e.discount && R.due(db, e) === 0 && <Btn v="ghost" sm onClick={() => openModal(<DiscountForm eid={e.id} />)}>Giảm giá</Btn>}
-              {canReq && e.status === 'Đã xác nhận' && running && <Btn v="ghost" sm onClick={() => openModal(<ReserveForm eid={e.id} />)}>Bảo lưu</Btn>}
-              {canReq && live && <Btn v="ghost" sm onClick={() => openModal(<TransferForm eid={e.id} />)}>Chuyển lớp</Btn>}
+              {canRequestExit && e.status === 'Đã xác nhận' && running && <Btn v="ghost" sm onClick={() => openModal(<ReserveForm eid={e.id} />)}>Bảo lưu</Btn>}
+              {canRequestExit && live && ['Đang học', 'Mở đăng ký'].includes(cls?.status) && <Btn v="ghost" sm onClick={() => openModal(<TransferForm eid={e.id} />)}>Chuyển lớp</Btn>}
               {canReq && e.status === 'Đã xác nhận' && running && <Btn v="ghost" sm onClick={() => openModal(<MakeupForm eid={e.id} />)}>Học bù</Btn>}
-              {canReq && live && <Btn v="ghost" sm onClick={() => openModal(<CancelForm eid={e.id} />)}>Hủy đăng ký</Btn>}
+              {canRequestExit && live && ['Đang học', 'Mở đăng ký'].includes(cls?.status) && <Btn v="ghost" sm onClick={() => openModal(<CancelForm eid={e.id} />)}>Hủy đăng ký</Btn>}
             </div></td></tr>
         );
       })} />
+      {pager}
     </>
   );
 }
 
-export function Payments() {
-  const { db, user, openModal, toast } = useStore();
-  const [q, setQ] = useState(''), [from, setFrom] = useState(''), [to, setTo] = useState(''), [showVoid, setShowVoid] = useState(true), [page, setPage] = useState(1);
+export function Payments({ params }) {
+  const { db, user, openModal, toast, ver } = useStore();
+  const [q, setQ] = useState(''), [from, setFrom] = useState(params.get('from') || ''), [to, setTo] = useState(params.get('to') || '');
+  const [receiptState, setReceiptState] = useState(params.get('receipt') || ''), [page, setPage] = useState(1);
+  const [tab, setTab] = useState(params.get('tab') || 'debts'), [dq, setDq] = useState('');
+  const [view, setView] = useState(params.get('view') || ''), [branch, setBranch] = useState(params.get('branch') || ''), [term, setTerm] = useState(params.get('term') || '');
+  const [focus, setFocus] = useState(params.get('enrollment') || ''), [debtPage, setDebtPage] = useState(1);
   const can = R.can(user, 'pay');
-  const debts = db.enrollments.filter((e) => R.canCollect(e) && R.due(db, e) > 0);
-  const filtered = db.payments.slice().reverse().filter((p) => (showVoid || !p.voided) && (!from || p.date >= from) && (!to || p.date <= to)
-    && (!q || `${p.no} ${by(db, 'students', p.studentId).name} ${by(db, 'students', p.studentId).code}`.toLowerCase().includes(q.toLowerCase())));
-  const { rows, pager } = paginate(filtered, page, setPage);
-  const withBalance = db.students.filter((s) => s.balance > 0);
+  const students = useMemo(() => lookup(db.students), [db, ver]);
+  const enrollments = useMemo(() => lookup(db.enrollments), [db, ver]);
+  const classes = useMemo(() => lookup(db.classes), [db, ver]);
+  const allDebts = useMemo(() => R.receivables(db), [db, ver]);
+  const pendingExit = R.pendingExitRequests(db);
+  const scope = (cls) => (!branch || cls?.branchId === branch) && (!term || cls?.termId === term);
+  const visible = allDebts.filter(({ e, cls }) => (!focus || e.id === focus) && scope(cls) && matchesStudent(students.get(e.studentId) || {}, dq, cls.code));
+  const debts = expandInstallments(visible.filter((row) => debtScope(row, view)).map((debt) => ({ e: debt.e, debt })), view);
+  const debtRows = paginate(debts, debtPage, setDebtPage, 20);
+  const filtered = db.payments.slice().reverse().filter((p) => {
+    const cls = classes.get(enrollments.get(p.enrollmentId)?.classId);
+    return scope(cls) && (!from || p.date >= from) && (!to || p.date <= to)
+      && (!receiptState || (receiptState === 'void' ? p.voided : !p.voided && (receiptState !== 'paid' || p.type === 'Thu')))
+      && matchesStudent(students.get(p.studentId) || {}, q, [p.no, cls?.code, p.by].join(' '));
+  });
+  const { rows, pager } = paginate(filtered, page, setPage, 20);
+  const balanceList = paginate(db.students.filter((s) => s.balance > 0 && matchesStudent(s, dq)), debtPage, setDebtPage, 20);
   return (
     <>
-      <Head title="Quản lý học phí & phiếu thu"><Btn v="ghost" className="no-print" onClick={() => downloadXlsx(`phieu-thu-${U.today()}`, [{ name: 'Phiếu thu', header: 0, rows: [['Số phiếu', 'Ngày', 'Mã học viên', 'Học viên', 'Lớp', 'Hình thức', 'Số tiền', 'Người thu', 'Ghi chú', 'Trạng thái'], ...filtered.map((p) => [p.no, p.date, by(db, 'students', p.studentId).code, by(db, 'students', p.studentId).name, by(db, 'classes', by(db, 'enrollments', p.enrollmentId).classId).code, p.method, p.amount, p.by, p.note, p.voided ? `Đã hủy: ${p.voidReason}` : 'Hiệu lực'])] }])}><Icon name="file-xls" className="mr-1.5" /> Xuất Excel</Btn></Head>
-      <H3>Công nợ cần thu ({debts.length})</H3>
-      <Table head={['Học viên', 'Lớp', 'Học phí', 'Đã đóng', 'Còn nợ', 'Đợt tiếp theo', 'Trạng thái', '']} right={[2, 3, 4]} rows={debts.map((e) => { const ps = R.planStatus(db, e), nx = ps.find((x) => x.state !== 'Đã đóng'); return <tr key={e.id} data-testid={`debt-${e.id}`}><td><Stu id={e.studentId} /></td><td>{by(db, 'classes', e.classId).code}</td>
+      <Head title="Quản lý học phí & phiếu thu">{tab === 'receipts' && <Btn v="ghost" className="no-print" onClick={() => downloadXlsx(`phieu-thu-${U.today()}`, [{ name: 'Phiếu thu', header: 0, rows: [['Số phiếu', 'Ngày', 'Mã học viên', 'Học viên', 'Lớp', 'Hình thức', 'Số tiền', 'Người thu', 'Ghi chú', 'Trạng thái'], ...filtered.map((p) => [p.no, p.date, by(db, 'students', p.studentId).code, by(db, 'students', p.studentId).name, by(db, 'classes', by(db, 'enrollments', p.enrollmentId).classId).code, p.method, p.amount, p.by, p.note, p.voided ? `Đã hủy: ${p.voidReason}` : 'Hiệu lực'])] }])}><Icon name="file-xls" className="mr-1.5" /> Xuất Excel</Btn>}</Head>
+      <div className="mb-4 flex flex-wrap gap-2">
+        {[['debts', 'Công nợ'], ['receipts', 'Phiếu thu'], ['balances', 'Số dư cần hoàn']].map(([key, name]) => <Btn key={key} v={tab === key ? 'pri' : 'ghost'} aria-pressed={tab === key} onClick={() => { setTab(key); setDebtPage(1); }}>{name}</Btn>)}
+      </div>
+      {tab !== 'balances' && <div className="mb-3 flex flex-wrap gap-2">
+        <Filter aria-label="Chi nhánh" value={branch} onChange={(e) => { setBranch(e.target.value); setPage(1); setDebtPage(1); }} ph="Tất cả chi nhánh" options={db.branches.map((b) => [b.id, b.name])} />
+        <Filter aria-label="Đợt đào tạo" value={term} onChange={(e) => { setTerm(e.target.value); setPage(1); setDebtPage(1); }} ph="Tất cả đợt" options={db.terms.map((t) => [t.id, t.name])} />
+      </div>}
+      {tab !== 'receipts' && <div className="mb-3 flex flex-wrap gap-2">
+        <In type="search" aria-label="Tìm công nợ hoặc số dư" className="max-w-sm" placeholder="Tên, mã học viên, điện thoại hoặc mã lớp…" value={dq} onChange={(e) => { setDq(e.target.value); setDebtPage(1); }} />
+        {tab === 'debts' && <Filter aria-label="Nhóm công nợ" value={view} onChange={(e) => { setView(e.target.value); setDebtPage(1); }} ph="Mọi khoản phải thu" options={DEBT_VIEWS} />}
+        {tab === 'debts' && focus && <Btn sm v="ghost" onClick={() => { setFocus(''); setDebtPage(1); }}>Xem mọi khoản</Btn>}
+      </div>}
+      {tab === 'debts' && <>
+      <H3>{installmentState(view) ? 'Đợt học phí' : 'Công nợ cần thu'} ({debts.length}) · {vnd(debts.reduce((sum, row) => sum + (row.part?.short ?? row.debt.due), 0))}</H3>
+      <p className="mb-3 text-sm text-slate-600">Theo bộ lọc chi nhánh, đợt và học viên · Lớp mở tuyển {vnd(visible.filter((row) => row.recruiting).reduce((sum, row) => sum + row.due, 0))} · Lớp đang học hoặc đã kết thúc {vnd(visible.filter((row) => debtScope(row, 'training')).reduce((sum, row) => sum + row.due, 0))}</p>
+      <Table head={['Học viên', 'Lớp', 'Học phí', 'Đã đóng', 'Còn nợ', 'Đợt tiếp theo', 'Trạng thái', '']} right={[2, 3, 4]} rows={debtRows.rows.map(({ e, debt, part }) => { const ps = debt.plan, nx = part || ps.find((x) => x.state !== 'Đã đóng'); return <tr key={part ? e.id + '-' + part.no : e.id} data-testid={`debt-${e.id}`}><td><Stu id={e.studentId} /></td><td>{by(db, 'classes', e.classId).code}</td>
         <td className="text-right font-medium text-[#132347]">{vnd(R.feeToCollect(e))}{R.hasExitSettlement(e) ? <div className="text-[13px] text-[#64748b]">Phí các buổi đã học</div> : e.discount && <div className="text-[13px] text-[#5c6f91]" title={e.discount.reason}><s className="text-[#94a3b8]">{vnd(e.listFee)}</s> · giảm {vnd(e.discount.amount)}</div>}</td>
-        <td className="text-right font-medium text-[#132347]">{vnd(R.paid(db, e.id))}</td><td className="text-right font-semibold text-[#b42c43]">{vnd(R.due(db, e))}</td>
+        <td className="text-right font-medium text-[#132347]">{vnd(debt.paid)}</td><td className="text-right font-semibold text-[#b42c43]">{vnd(debt.due)}</td>
         <td className="text-sm">{nx ? <span className={nx.state === 'Quá hạn' ? 'font-semibold text-[#b42c43]' : nx.state === 'Sắp đến hạn' ? 'font-semibold text-[#92580e]' : 'text-[#475569]'}>Đợt {nx.no}/{ps.length}: {dmy(nx.due)}<br /><span className="text-[13px]">còn {vnd(nx.short)}{nx.state === 'Quá hạn' ? ' · quá hạn' : ''}</span></span> : <span className="text-[#94a3b8]">—</span>}</td>
-        <td><Badge t={e.status} /></td><td><div className="flex flex-wrap justify-end gap-1.5">{can && <Btn sm onClick={() => openModal(<PayForm eid={e.id} />)}>Thu phí</Btn>}{can && !R.hasExitSettlement(e) && <Btn sm v="ghost" onClick={() => openModal(<PlanForm eid={e.id} />)}>Chia đợt</Btn>}{R.can(user, 'discount') && !R.hasExitSettlement(e) && <Btn sm v="ghost" onClick={() => openModal(<DiscountForm eid={e.id} />)}>Giảm giá</Btn>}</div></td></tr>; })} />
-      {withBalance.length > 0 && <>
-        <H3>Học viên có số dư cần hoàn ({withBalance.length})</H3>
-        <Table head={['Học viên', 'Số dư', '']} right={[1]} rows={withBalance.map((s) => <tr key={s.id}><td><Stu id={s.id} /></td><td className="text-right font-bold text-[#132347]">{vnd(s.balance)}</td><td>{can && <Btn v="ghost" sm onClick={() => openModal(<RefundForm studentId={s.id} />)}>Hoàn tiền</Btn>}</td></tr>)} />
-      </>}
+        <td><EnrollmentStatus db={db} enrollment={e} pendingExit={pendingExit.get(e.id)} /></td><td><div className="flex flex-wrap justify-end gap-1.5">{can && <Btn sm onClick={() => openModal(<PayForm eid={e.id} />)}>Thu phí</Btn>}{can && !R.hasExitSettlement(e) && <Btn sm v="ghost" onClick={() => openModal(<PlanForm eid={e.id} />)}>Chia đợt</Btn>}{R.can(user, 'discount') && !R.hasExitSettlement(e) && <Btn sm v="ghost" onClick={() => openModal(<DiscountForm eid={e.id} />)}>Giảm giá</Btn>}</div></td></tr>; })} />
+      {debtRows.pager}</>}
+      {tab === 'balances' && <>
+        <H3>Học viên có số dư cần hoàn ({balanceList.rows.length} trên trang)</H3>
+        <Table head={['Học viên', 'Số dư', '']} right={[1]} rows={balanceList.rows.map((s) => <tr key={s.id}><td><Stu id={s.id} /></td><td className="text-right font-bold text-[#132347]">{vnd(s.balance)}</td><td>{can && <Btn v="ghost" sm onClick={() => openModal(<RefundForm studentId={s.id} />)}>Hoàn tiền</Btn>}</td></tr>)} />
+      {balanceList.pager}</>}
+      {tab === 'receipts' && <>
       <H3>Danh sách phiếu thu</H3>
       <div className="mb-4 flex flex-wrap items-center gap-2.5">
-        <In className="max-w-xs" placeholder="Tìm số phiếu / học viên…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <In type="search" aria-label="Tìm phiếu thu" className="max-w-xs" placeholder="Số phiếu, học viên, lớp hoặc người thu…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
         <label className="flex items-center gap-1.5 text-sm text-slate-500">Từ <In type="date" className="w-auto" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); setPage(1); }} /></label>
         <label className="flex items-center gap-1.5 text-sm text-slate-500">đến <In type="date" className="w-auto" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); setPage(1); }} /></label>
-        <label className="flex items-center gap-1.5 text-sm text-slate-500"><input type="checkbox" checked={showVoid} onChange={(e) => setShowVoid(e.target.checked)} /> Hiện phiếu đã hủy</label>
+        <Filter aria-label="Trạng thái phiếu thu" value={receiptState} onChange={(e) => { setReceiptState(e.target.value); setPage(1); }} ph="Mọi phiếu" options={ [['active', 'Còn hiệu lực'], ['paid', 'Thu thực tế'], ['void', 'Đã hủy']] } />
       </div>
       <Table head={['Số phiếu', 'Ngày', 'Học viên', 'Lớp', 'Hình thức', 'Số tiền', 'Người thu', '']} right={[5]} rows={rows.map((p) => (
         <tr key={p.id} className={p.voided ? 'text-slate-400' : ''}><td className={p.voided ? 'line-through' : 'font-semibold'}>{p.no}</td><td>{dmy(p.date)}</td><td><Stu id={p.studentId} /></td><td>{by(db, 'classes', by(db, 'enrollments', p.enrollmentId).classId).code}</td>
@@ -469,31 +610,72 @@ export function Payments() {
           <td className={`text-right font-semibold ${p.voided ? 'line-through text-slate-400' : 'text-slate-900'}`}>{vnd(p.amount)}</td><td>{p.by}</td>
           <td className="whitespace-nowrap">{['Thu', 'Trừ số dư'].includes(p.type) && <Btn v="ghost" sm className="mr-1.5" onClick={() => { if (!printReceipt(db, p)) toast('Trình duyệt đang chặn cửa sổ in. Hãy cho phép cửa sổ bật lên (pop-up) rồi thử lại.', 'err'); }}><Icon name="print" className="mr-1" /> In</Btn>}{R.canVoidPayment(user, p, by(db, 'enrollments', p.enrollmentId)) && <Btn v="ghost" sm onClick={() => openModal(<VoidForm pid={p.id} />)}>Hủy phiếu</Btn>}</td></tr>
       ))} />
-      {pager}
+      {pager}</>}
     </>
   );
 }
 
 /* ---------------- Yêu cầu đặc biệt ---------------- */
-export function Requests() {
-  const { db, user, act, openModal } = useStore(), ask = useAsk();
-  const [rt, setRt] = useState(''), [rs, setRs] = useState('');
-  const can = R.can(user, 'approve'), rows = db.requests.filter((r) => (!rt || r.type === rt) && (!rs || r.status === rs)).slice().reverse();
+export function Requests({ params }) {
+  const { db, user, act, openModal, toast } = useStore(), ask = useAsk();
+  const [query, setQuery] = useState(params.get('request') || ''), [type, setType] = useState('');
+  const [status, setStatus] = useState(params.get('status') || ''), [termId, setTermId] = useState('');
+  const [branchId, setBranch] = useState(''), [page, setPage] = useState(1), [rvPage, setRvPage] = useState(1);
+  const [rvStatus, setRvStatus] = useState(''), [rvQuery, setRvQuery] = useState('');
+  const can = R.can(user, 'approve');
+  const { rows, pager } = paginate(listRequests(db, { query, type, status, termId, branchId }), page, setPage, 20);
+  const reservations = db.reservations.filter((rv) => {
+    const cls = by(db, 'classes', by(db, 'enrollments', rv.enrollmentId).classId);
+    return (!rvStatus || R.rvStatus(rv) === rvStatus) && matchesStudent(by(db, 'students', rv.studentId), rvQuery, cls.code);
+  }).sort((a, b) => a.expires.localeCompare(b.expires));
+  const rv = paginate(reservations, rvPage, setRvPage, 20);
+  const preview = (id) => R.approve(structuredClone(db), user, id).result;
+  const approve = (r) => {
+    try {
+      const result = preview(r.id), student = by(db, 'students', r.studentId);
+      ask({
+        title: 'Duyệt yêu cầu này?',
+        message: <><strong>{student.name} ({student.code})</strong> · {r.id}<br />{result || reqDesc(db, r)}</>,
+        ok: 'Duyệt',
+        onConfirm: () => {
+          try {
+            if (preview(r.id) !== result) {
+              toast('Thông tin nghiệp vụ vừa thay đổi. Mở lại đơn để kiểm tra trước khi duyệt.', 'err');
+              return;
+            }
+            act(() => R.approve(db, user, r.id).result, 'Đã duyệt', true);
+          } catch (error) { toast(error.message, 'err'); }
+        }
+      });
+    } catch (error) { toast(error.message, 'err'); }
+  };
   return (
     <>
-      <Head title="Bảo lưu · Chuyển lớp · Học bù" />
-      <Note>Tạo yêu cầu từ trang <b>Đăng ký học</b>. Chỉ <b>Quản lý đào tạo</b> được duyệt; khi duyệt, hệ thống kiểm tra lại toàn bộ điều kiện và hoàn tác nếu có lỗi.</Note>
-      <div className="mb-4 flex flex-wrap gap-2.5"><Filter value={rt} onChange={(e) => setRt(e.target.value)} ph="Mọi loại" options={Object.entries(TYPE)} /><Filter value={rs} onChange={(e) => setRs(e.target.value)} ph="Mọi trạng thái" options={statuses(['Chờ duyệt', 'Đã duyệt', 'Từ chối', 'Đã hủy'])} /></div>
-      <Table head={['Loại', 'Học viên', 'Nội dung', 'Lý do', 'Người tạo', 'Trạng thái / kết quả', '']} rows={rows.map((r) => (
-        <tr key={r.id}><td><b>{TYPE[r.type]}</b><br /><Muted>{dmy(r.createdAt)}</Muted></td><td><Stu id={r.studentId} /></td><td>{reqDesc(db, r)}</td><td>{r.reason}</td><td>{r.createdBy}</td>
-          <td><Badge t={r.status} />{r.status === 'Đã duyệt' && (r.type === 'makeup' || r.result) && <><br /><span className="text-[13px] text-[#1d635d] font-medium">{r.type === 'makeup' ? R.makeupResult(db, r) : r.result}</span></>}{['Từ chối', 'Đã hủy'].includes(r.status) && r.note && <><br /><span className="text-[13px] text-[#b42c43]">{r.note}</span></>}</td>
-          <td>{can && r.status === 'Chờ duyệt' && <div className="flex gap-1.5"><Btn v="ok" sm onClick={() => ask({ title: 'Duyệt yêu cầu này?', message: `${TYPE[r.type]}: ${reqDesc(db, r)}. Hệ thống sẽ áp dụng thay đổi ngay sau khi duyệt.`, ok: 'Duyệt', onConfirm: () => act(() => R.approve(db, user, r.id).result, 'Đã duyệt', true) })}>Duyệt</Btn><Btn v="bad" sm onClick={() => openModal(<RejectForm id={r.id} />)}>Từ chối</Btn></div>}</td></tr>
+      <Head title="Đơn yêu cầu" />
+      <Note>Hủy đăng ký có thể gửi từ <b>Chi tiết lớp</b> hoặc <b>Đăng ký học</b>. Quản lý đào tạo duyệt đơn và hệ thống kiểm tra lại điều kiện lúc duyệt.</Note>
+      <div className="mb-4 flex flex-wrap gap-2.5">
+        <In type="search" className="max-w-xs" aria-label="Tìm đơn yêu cầu" placeholder="Mã đơn, học viên hoặc mã lớp…" value={query} onChange={(e) => { setQuery(e.target.value); setPage(1); }} />
+        <Filter aria-label="Chi nhánh" value={branchId} onChange={(e) => { setBranch(e.target.value); setPage(1); }} ph="Tất cả chi nhánh" options={db.branches.map((b) => [b.id, b.name])} />
+        <Filter aria-label="Đợt đào tạo" value={termId} onChange={(e) => { setTermId(e.target.value); setPage(1); }} ph="Tất cả đợt" options={db.terms.map((term) => [term.id, term.name])} />
+        <Filter aria-label="Loại yêu cầu" value={type} onChange={(e) => { setType(e.target.value); setPage(1); }} ph="Mọi loại" options={Object.entries(TYPE)} />
+        <Filter aria-label="Trạng thái yêu cầu" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} ph="Mọi trạng thái" options={statuses(['Chờ duyệt', 'Đã duyệt', 'Từ chối', 'Đã hủy'])} />
+      </div>
+      <Table head={['Mã đơn / Loại', 'Học viên', 'Đợt đào tạo', 'Nội dung', 'Lý do', 'Người tạo', 'Trạng thái / kết quả', '']} rows={rows.map(({ request: r, terms }) => (
+        <tr key={r.id}><td><b>{TYPE[r.type]}</b><br /><Muted>{r.id}</Muted><br /><Muted>{dmy(r.createdAt)}{r.status === 'Chờ duyệt' && r.createdAt && Number.isFinite(U.parse(r.createdAt).getTime()) && ' · Chờ ' + Math.max(0, Math.round((U.parse(U.today()) - U.parse(r.createdAt)) / 864e5)) + ' ngày'}</Muted></td><td><Stu id={r.studentId} /></td><td className="whitespace-nowrap">{terms.map((id) => by(db, 'terms', id).name).filter(Boolean).join(' → ') || '—'}</td><td>{reqDesc(db, r)}</td><td>{r.reason}</td><td>{r.createdBy}</td>
+          <td><Badge t={r.status} />{(r.decidedBy || r.decidedAt) && <div><Muted>{[r.decidedBy, r.decidedAt && dmy(r.decidedAt)].filter(Boolean).join(' · ')}</Muted></div>}{r.status === 'Đã duyệt' && (r.type === 'makeup' || r.result) && <><br /><span className="text-[13px] text-[#1d635d] font-medium">{r.type === 'makeup' ? R.makeupResult(db, r) : r.result}</span></>}{['Từ chối', 'Đã hủy'].includes(r.status) && r.note && <><br /><span className="text-[13px] text-[#b42c43]">{r.note}</span></>}</td>
+          <td>{can && r.status === 'Chờ duyệt' && <div className="flex gap-1.5"><Btn v="ok" sm onClick={() => approve(r)}>Duyệt</Btn><Btn v="bad" sm onClick={() => openModal(<RejectForm id={r.id} />)}>Từ chối</Btn></div>}</td></tr>
       ))} />
+      {pager}
       <H3>Phiếu bảo lưu hiện có</H3>
-      <Table head={['Học viên', 'Lớp đã bảo lưu', 'Học phí giữ lại', 'Hạn bảo lưu', 'Trạng thái', '']} rows={db.reservations.map((v) => {
+      <div className="mb-3 flex flex-wrap gap-2">
+        <In type="search" className="max-w-xs" aria-label="Tìm phiếu bảo lưu" placeholder="Mã học viên hoặc mã lớp…" value={rvQuery} onChange={(e) => { setRvQuery(e.target.value); setRvPage(1); }} />
+        <Filter aria-label="Trạng thái bảo lưu" value={rvStatus} onChange={(e) => { setRvStatus(e.target.value); setRvPage(1); }} ph="Mọi trạng thái bảo lưu" options={statuses([...new Set(db.reservations.map((row) => R.rvStatus(row)))])} />
+      </div>
+      <Table head={['Học viên', 'Lớp đã bảo lưu', 'Học phí giữ lại', 'Hạn bảo lưu', 'Trạng thái', '']} rows={rv.rows.map((v) => {
         const st = R.rvStatus(v);
         return <tr key={v.id}><td><Stu id={v.studentId} /></td><td>{by(db, 'classes', by(db, 'enrollments', v.enrollmentId).classId).code}</td><td className="font-semibold text-[#132347]">{vnd(v.credit)}</td><td>{dmy(v.expires)}</td><td><Badge t={st} /></td><td>{st === 'Đang bảo lưu' && R.can(user, 'enroll') && <Btn sm onClick={() => openModal(<ResumeForm rvId={v.id} />)}>Học lại</Btn>}</td></tr>;
       })} />
+      {rv.pager}
     </>
   );
 }
@@ -953,7 +1135,7 @@ export function Timetable() {
 
 /* ---------------- Tư vấn, báo cáo, kiểm thử ---------------- */
 export function Reports() {
-  const { db } = useStore();
+  const { db, user } = useStore();
   const [termId, setTermId] = useState(''), [from, setFrom] = useState(''), [to, setTo] = useState(''), [tab, setTab] = useState('revenue');
   const r = R.report(db, { termId, from, to }), maxRev = Math.max(1, ...r.byBranch.map((x) => x.revenue)), cls = db.classes.filter((c) => ['Mở đăng ký', 'Đang học'].includes(c.status) && (!termId || c.termId === termId));
   const admission = R.admissionReport(db, { termId, from, to });
@@ -1031,7 +1213,7 @@ export function Reports() {
           />
         </div>
         <H3>Chi tiết theo chi nhánh</H3>
-        <Table head={['Chi nhánh', 'Số lớp', 'Đang học', 'Số đăng ký', 'Học viên', 'Đã thu', '', 'Còn phải thu']} right={[5, 7]} rows={r.byBranch.map((x) => <tr key={x.b.id}><td><b>{x.b.name}</b></td><td>{x.classes}</td><td>{x.running}</td><td>{x.students}</td><td>{x.uniqueStudents}</td><td className="text-right font-semibold text-[#132347]">{vnd(x.revenue)}</td><td className="w-36"><Bar v={x.revenue} max={maxRev} /></td><td className={`text-right font-semibold ${x.receivable > 0 ? 'text-[#b42c43]' : 'text-[#64748b]'}`}>{vnd(x.receivable)}</td></tr>)} />
+        <Table head={['Chi nhánh', 'Số lớp', 'Đang học', 'Số đăng ký', 'Học viên', 'Đã thu', '', 'Còn phải thu']} right={[5, 7]} rows={r.byBranch.map((x) => <tr key={x.b.id}><td><b>{x.b.name}</b></td><td>{x.classes}</td><td>{x.running}</td><td>{x.students}</td><td>{x.uniqueStudents}</td><td className="text-right font-semibold text-[#132347]">{canPage(user, 'payments') ? <a className="text-blue-700 underline" href={route('payments', { tab: 'receipts', branch: x.b.id, term: termId, from, to, receipt: 'paid' })}>{vnd(x.revenue)}</a> : vnd(x.revenue)}</td><td className="w-36"><Bar v={x.revenue} max={maxRev} /></td><td className={`text-right font-semibold ${x.receivable > 0 ? 'text-[#b42c43]' : 'text-[#64748b]'}`}>{canPage(user, 'payments') ? <a className="text-blue-700 underline" href={route('payments', { branch: x.b.id, term: termId })}>{vnd(x.receivable)}</a> : vnd(x.receivable)}</td></tr>)} />
       </>}
 
       {/* Tab 2: Đào tạo, Khóa học & Lớp mở */}
@@ -1084,24 +1266,166 @@ export function Reports() {
 }
 
 /* ---------------- Nhật ký thao tác ---------------- */
-export function AuditPage() {
-  const { db } = useStore();
-  const [q, setQ] = useState(''), [page, setPage] = useState(1);
-  const list = (db.audit || []).slice().reverse().filter((a) => !q || `${a.by} ${a.action} ${a.summary.join(' ')}`.toLowerCase().includes(q.toLowerCase()));
-  const { rows, pager } = paginate(list, page, setPage, 12);
-  const COL = { students: 'Học viên', classes: 'Lớp', sessions: 'Buổi học', enrollments: 'Đăng ký', payments: 'Phiếu thu', requests: 'Yêu cầu', users: 'Tài khoản', rooms: 'Phòng', courses: 'Khóa học', terms: 'Đợt', teachers: 'Giáo viên', assistants: 'Trợ giảng', branches: 'Chi nhánh', attendance: 'Điểm danh', reservations: 'Bảo lưu', leads: 'Tư vấn', ledger: 'Sổ số dư', expenses: 'Khoản chi', remindLog: 'Nhắc học viên' };
+const AUDIT_FIELD_NAMES = {
+  status: 'Trạng thái', fee: 'Học phí', role: 'Vai trò', amount: 'Số tiền',
+  branchId: 'Chi nhánh', classId: 'Lớp', cancelNote: 'Lý do hủy',
+  settledFee: 'Học phí đã chốt', reason: 'Lý do', decidedBy: 'Người duyệt',
+  decidedAt: 'Ngày duyệt', method: 'Phương thức', type: 'Loại', auditRetentionDays: 'Thời hạn'
+};
+const auditPolicyName = (days) => days ? `${days} ngày` : 'Giữ toàn bộ';
+
+function AuditDetails({ entry, pending, user, cutoff, query }) {
+  const { db, openModal } = useStore();
+  const [result, setResult] = useState(null);
+  const load = async (event) => {
+    if (!event.currentTarget.open || result?.loading || result?.items) return;
+    setResult({ loading: true });
+    try {
+      const items = await readAuditDetails({ id: entry.id, pending, user, cutoff });
+      setResult(items ? { items } : { error: true });
+    } catch { setResult({ error: true }); }
+  };
+  const term = searchKey(query);
+  const matches = (detail) => term && searchKey(`${detail.label || ''} ${detail.id || ''}`).includes(term);
+  const rows = result?.items && [...result.items].sort((a, b) => Number(!!matches(b)) - Number(!!matches(a)));
+  const fieldValue = (field, value) => {
+    if (value == null || value === '') return '∅';
+    return ['amount', 'fee', 'settledFee', 'balance'].includes(field) && Number.isFinite(Number(value)) ? vnd(Number(value)) : value;
+  };
+  return (
+    <details className="mt-2 text-[13px]" onToggle={load}>
+      <summary className="cursor-pointer font-medium text-blue-700">Chi tiết ({entry.detailCount})</summary>
+      {entry.legacy && <p className="my-1 text-slate-600">Mục cũ · Hiển thị phần chi tiết đã được lưu.</p>}
+      {result?.loading && <p role="status" className="mt-2 text-slate-600">Đang tải chi tiết…</p>}
+      {result?.error && <p role="alert" className="mt-2 text-rose-700">Chi tiết hiện chưa đọc được. Mở lại dòng để thử lại.</p>}
+      <ul className="mt-1 max-h-80 divide-y divide-slate-100 overflow-y-auto">
+        {rows?.map((d, i) => (
+          <li key={`${d.col}-${d.id || i}`} className={`break-words py-2 ${matches(d) ? 'bg-blue-50' : ''}`}>
+            <b>{AUDIT_COLUMNS[d.col] || d.col}</b> · {d.op} · <b>{d.label}</b>
+            {d.col === 'requests' && canPage(user, 'requests') && by(db, 'requests', d.id).id && <a className="ml-2 text-blue-700 underline" href={route('requests', { request: d.id })}>Mở đơn</a>}
+            {canPage(user, 'students') && ['enrollments', 'requests', 'students', 'payments', 'ledger'].includes(d.col) && (() => {
+              const row = by(db, d.col, d.id);
+              const student = by(db, 'students', d.col === 'students' ? row.id : row.studentId);
+              return student.id && <Btn sm v="ghost" className="ml-2" onClick={() => openModal(<ProfileView id={student.id} />)}>Hồ sơ học viên</Btn>;
+            })()}
+            {d.fields && Object.entries(d.fields).map(([field, [before, after]]) => (
+              <p key={field} className="text-slate-600">{AUDIT_FIELD_NAMES[field] || field}{' '}
+                <s>{fieldValue(field, before)}</s> → {fieldValue(field, after)}
+              </p>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+export function AuditPage({ params }) {
+  const { db, user, ver, auditUnavailable, setAuditRetention, toast } = useStore(), ask = useAsk();
+  const [filters, setFilters] = useState(() => {
+    const today = localAuditDay();
+    return { from: params.get('range') === 'all' ? '' : today, to: params.get('range') === 'all' ? '' : today, branch: '', query: params.get('query') || '', actor: '', type: '' };
+  });
+  const [cursors, setCursors] = useState([null]), [result, setResult] = useState(null), [exporting, setExporting] = useState(false);
+  const before = cursors.at(-1), pending = db.audit || [];
+  const days = retentionDays(db.meta.auditRetentionDays), cutoff = retentionCutoff(days);
+  const ownBranch = branchOfManager(user), canSetRetention = isSystemManager(user);
+  const key = JSON.stringify([user.id, user.role, ownBranch, ver, cutoff, filters, before]);
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const value = await queryAudit({ user, filters, cutoff, pending, before });
+        if (active) setResult({ key, ...value });
+      } catch {
+        if (active) setResult({ key, rows: [], unavailable: true });
+      }
+    }, 120);
+    return () => { active = false; clearTimeout(timer); };
+  }, [key, user, filters, cutoff, pending, before]);
+
+  const page = result?.key === key ? result : null;
+  const set = (field, value) => {
+    setFilters((old) => ({ ...old, [field]: value }));
+    setCursors([null]);
+  };
+  const dates = (from, to) => {
+    setFilters((old) => ({ ...old, from, to }));
+    setCursors([null]);
+  };
+  const exportAudit = async () => {
+    setExporting(true);
+    try {
+      const entries = await auditExportRows({ user, filters, cutoff, pending });
+      downloadXlsx('nhat-ky-' + U.today(), [{ name: 'Nhật ký', header: 0, rows: [
+        ['Thời gian', 'Người thực hiện', 'Chi nhánh', 'Thao tác', 'Thay đổi', 'Số chi tiết'],
+        ...entries.map((e) => [new Date(e.at).toLocaleString('vi-VN'), e.by, e.branchId ? by(db, 'branches', e.branchId).name || e.branchId : 'Toàn hệ thống hoặc nhiều chi nhánh', e.action, e.summary.join(' · '), e.detailCount]),
+      ] }]);
+    } catch (e) { toast(e.message, 'err'); }
+    finally { setExporting(false); }
+  };
+  const changePolicy = (value) => {
+    const next = Number(value);
+    if (next === days) return;
+    if (!next) { setAuditRetention(next); return; }
+    const firstDay = localAuditDay(new Date(retentionCutoff(next)));
+    ask({ title: `Lưu nhật ký trong ${next} ngày?`,
+      message: `Các mục trước ${dmy(firstDay)} sẽ bị xóa khỏi nhật ký trên trình duyệt này.`,
+      ok: 'Áp dụng thời hạn', danger: true, onConfirm: () => setAuditRetention(next) });
+  };
   return (
     <>
-      <Head title="Nhật ký thao tác hệ thống" />
-      <Note>Mỗi lần lưu dữ liệu, hệ thống tự động ghi lại <b>ai</b> đã làm gì, <b>lúc nào</b> và giá trị <b>trước → sau</b>. Giữ tối đa 500 mục gần nhất.</Note>
-      <div className="mb-4"><In className="max-w-sm" placeholder="Tìm theo người thực hiện, thao tác…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} /></div>
-      <Table head={['Thời gian', 'Người thực hiện', 'Thao tác', 'Thay đổi']} rows={rows.map((a) => (
-        <tr key={a.id}><td className="whitespace-nowrap font-medium text-[#52627e] text-[13px]">{new Date(a.at).toLocaleString('vi-VN')}</td><td><span className="font-semibold text-[#132347]">{a.by}</span><br /><Muted>{ROLE[a.role] || 'Khách'}</Muted></td><td className="font-semibold text-[#132347]">{a.action}</td>
-          <td><div className="flex flex-wrap gap-1">{a.summary.map((s) => <Badge key={s} t={s} c="gray" />)}</div>
-            {a.details.length > 0 && <details className="mt-1.5 text-[13px]"><summary className="cursor-pointer font-medium text-[#3458c4] hover:text-[#2a49aa]">Chi tiết ({a.details.length})</summary>
-              <ul className="mt-1 space-y-0.5">{a.details.map((d, i) => <li key={i}><b>{COL[d.col] || d.col}</b> {d.op} <b>{d.label}</b>{d.fields && Object.entries(d.fields).map(([k, [o, n]]) => <span key={k} className="ml-2 text-[#5c6f91]">{k}: <s>{o || '∅'}</s> → {n || '∅'}</span>)}</li>)}</ul></details>}</td></tr>
-      ))} />
-      {pager}
+      <Head title="Nhật ký thao tác hệ thống">
+        <Btn v="ghost" disabled={exporting || !page?.rows.length || page.unavailable} onClick={exportAudit}>{exporting ? 'Đang xuất…' : 'Xuất danh sách Excel'}</Btn>
+        {canSetRetention && <label className="flex items-center gap-2 text-sm font-medium">
+          Thời hạn lưu
+          <Filter value={days} onChange={(e) => changePolicy(e.target.value)}
+            options={AUDIT_RETENTION.map((value) => [value, auditPolicyName(value)])} />
+        </label>}
+      </Head>
+      <div className="mb-4 grid gap-x-4 sm:grid-cols-2 xl:grid-cols-3">
+        <Fld label="Tìm nhật ký"><In type="search" placeholder="Mã học viên, mã lớp, số phiếu, mã đơn…" value={filters.query} onChange={(e) => set('query', e.target.value)} /></Fld>
+        <Fld label="Người thực hiện"><In type="search" placeholder="Tên người thực hiện" value={filters.actor} onChange={(e) => set('actor', e.target.value)} /></Fld>
+        <Fld label="Loại thao tác"><Sel ph="Mọi loại" options={Object.entries(AUDIT_TYPES)} value={filters.type} onChange={(e) => set('type', e.target.value)} /></Fld>
+        <Fld label="Từ ngày"><In type="date" value={filters.from} max={filters.to || undefined} onChange={(e) => set('from', e.target.value)} /></Fld>
+        <Fld label="Đến ngày"><In type="date" value={filters.to} min={filters.from || undefined} onChange={(e) => set('to', e.target.value)} /></Fld>
+        {!ownBranch && <Fld label="Chi nhánh"><Sel ph="Mọi chi nhánh" options={db.branches.map((branch) => [branch.id, branch.name])} value={filters.branch} onChange={(e) => set('branch', e.target.value)} /></Fld>}
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <Btn v="ghost" sm onClick={() => dates(U.today(), U.today())}>Hôm nay</Btn>
+          <Btn v="ghost" sm onClick={() => dates(U.addDays(U.today(), -1), U.addDays(U.today(), -1))}>Hôm qua</Btn>
+          <Btn v="ghost" sm onClick={() => dates(U.addDays(U.today(), -6), U.today())}>7 ngày qua</Btn>
+          <Btn v="ghost" sm onClick={() => dates(U.today().slice(0, 7) + '-01', U.today())}>Tháng này</Btn>
+          <Btn v="ghost" sm onClick={() => dates('', '')}>Bỏ giới hạn ngày</Btn>
+        </div>
+      </div>
+      {(auditUnavailable || page?.unavailable) && <Note>Kho nhật ký IndexedDB đang gặp lỗi. Các mục chờ lưu vẫn có trong dữ liệu của ứng dụng.</Note>}
+      {filters.from && filters.to && filters.from > filters.to && <p role="alert" className="mb-3 text-sm text-rose-700">Ngày kết thúc phải từ ngày bắt đầu trở đi.</p>}
+      {!page ? <p role="status" className="text-sm text-slate-600">Đang tải nhật ký…</p> : (
+        <>
+          <Table head={['Thời gian', 'Người thực hiện', 'Chi nhánh', 'Thao tác', 'Thay đổi']} rows={page.rows.map((entry) => (
+            <tr key={entry.id} className="[&>td]:!align-top">
+              <td className="font-medium text-slate-600">{new Date(entry.at).toLocaleString('vi-VN')}</td>
+              <td><b>{entry.by}</b><br /><Muted>{ROLE[entry.role] || (entry.role === 'system' ? 'Tự động' : 'Khách')}</Muted></td>
+              <td>{entry.branchId ? by(db, 'branches', entry.branchId).name || entry.branchId : 'Toàn hệ thống hoặc nhiều chi nhánh'}</td>
+              <td className="min-w-48 font-semibold">{entry.action}</td>
+              <td className="min-w-48">
+                <div className="flex flex-wrap gap-1">{entry.summary.map((text) => <Badge key={text} t={text} c="gray" />)}</div>
+                {entry.detailCount > 0 && <AuditDetails entry={entry} pending={pending} user={user} cutoff={cutoff} query={filters.query} />}
+              </td>
+            </tr>
+          ))} />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+            <span>Trang {cursors.length}</span>
+            <div className="flex gap-2">
+              <Btn v="ghost" sm disabled={cursors.length === 1} onClick={() => setCursors((old) => old.slice(0, -1))}>‹ Trước</Btn>
+              <Btn v="ghost" sm disabled={!page.more} onClick={() => {
+                const last = page.rows.at(-1);
+                setCursors((old) => [...old, { at: last.at, id: last.id }]);
+              }}>Sau ›</Btn>
+            </div>
+          </div>
+        </>
+      )}
     </>
   );
 }
