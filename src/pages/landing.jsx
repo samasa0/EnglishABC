@@ -3,7 +3,7 @@
  *   - phần mềm nội bộ (public.jsx truyền dữ liệu từ CSDL + mở hộp thoại Đăng ký học thử & Cổng học viên);
  *   - website công khai (web.jsx đọc public/site-data.json, form gửi tới SITE.lead.endpoint). */
 import { useEffect, useRef, useState } from 'react';
-import { Reveal, useScrolled, confetti } from '../fx.jsx';
+import { Reveal, useScrolled } from '../fx.jsx';
 import { CFG, U } from '../lib/rules.js';
 import { NEEDS } from '../lib/site-data.js';
 import { leadEndpoint, sendLead, rateLimited } from '../lib/lead.js';
@@ -174,7 +174,6 @@ export function LeadForm({ data, selection, saveLocal, contact }) {
     if (sent || saved) {
       form.reset();
       setDone({ ok: true, name, sent, saved });
-      confetti();
     } else {
       setDone({ ok: false });
     }

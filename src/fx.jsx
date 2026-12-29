@@ -206,48 +206,5 @@ export function AmbientAura() {
   return null;
 }
 
-export function confetti() {
-  if (reducedMotion() || typeof document === 'undefined') return;
-  const canvas = document.createElement('canvas');
-  canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:9999';
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
-  document.body.appendChild(canvas);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    canvas.remove();
-    return;
-  }
-  const colors = ['#e54d2e', '#f59e0b', '#111c38', '#0d9488', '#2563eb'];
-  const pieces = Array.from({ length: 42 }, () => ({
-    x: canvas.width * (0.35 + Math.random() * 0.3),
-    y: canvas.height * 0.45,
-    vx: (Math.random() - 0.5) * 11,
-    vy: -6 - Math.random() * 8,
-    size: 5 + Math.random() * 5,
-    rot: Math.random() * Math.PI,
-    vr: (Math.random() - 0.5) * 0.25,
-    color: colors[Math.floor(Math.random() * colors.length)],
-  }));
-  let frame = 0;
-  const tick = () => {
-    frame++;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    for (const p of pieces) {
-      p.x += p.vx;
-      p.y += p.vy;
-      p.vy += 0.32;
-      p.rot += p.vr;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
-      ctx.globalAlpha = Math.max(0, 1 - frame / 65);
-      ctx.fillStyle = p.color;
-      ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
-      ctx.restore();
-    }
-    if (frame < 65) requestAnimationFrame(tick);
-    else canvas.remove();
-  };
-  requestAnimationFrame(tick);
-}
+/* Hiệu ứng pháo hoa đã tắt theo yêu cầu: chỉ hiển thị thông báo thành công gọn gàng */
+export function confetti() {}

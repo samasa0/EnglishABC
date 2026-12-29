@@ -175,7 +175,7 @@ export function PayForm({ eid }) {
     : 'Bạn có chắc chắn muốn ghi nhận khoản thu này?';
   const validQrAmount = Number(amount) > 0 && Number(amount) <= due;
   return (
-    <Form title={`Thu học phí – ${st.name}`} ok="Ghi nhận thu" celebrate confirm={confirm} onSubmit={(fd) => { const p = R.addPayment(db, user, eid, { amount: fd.get('amount'), method: fd.get('method'), note: fd.get('note') }); return `Đã lập phiếu thu ${p.no}`; }}>
+    <Form title={`Thu học phí – ${st.name}`} ok="Ghi nhận thu" confirm={confirm} onSubmit={(fd) => { const p = R.addPayment(db, user, eid, { amount: fd.get('amount'), method: fd.get('method'), note: fd.get('note') }); return `Đã lập phiếu thu ${p.no}`; }}>
       {pendingCancel && <p role="status" className="mb-3 border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
         Đăng ký đang chờ duyệt hủy. Hãy kiểm tra với Quản lý cơ sở trước khi ghi nhận khoản thu.
       </p>}

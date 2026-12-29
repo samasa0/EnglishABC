@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../icons.jsx';
-import { confetti } from '../fx.jsx';
 import { dmy, vnd } from '../lib/util.js';
 import { SITE } from '../site.config.js';
 import '../website.css';
@@ -135,7 +134,6 @@ function ParentQrModal({ student, enrollment, amount, actorRole, onClose, onPaid
       setRemainingSec(next.status === 'PENDING' ? next.remainingSec : 0);
       if (['PAID', 'UNDERPAID', 'OVERPAID'].includes(next.status) && !paidRef.current) {
         paidRef.current = true;
-        confetti();
         onPaidRef.current?.(next);
       }
     });

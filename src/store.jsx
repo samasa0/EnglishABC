@@ -8,7 +8,6 @@ import { branchView, mergeBranchView } from './lib/branch-db.js';
 import { hasDbTables, validateBackup } from './lib/backup-data.js';
 import { buildPortalSnapshotFromDb } from './lib/portal-snapshot.js';
 import { getUnsettledQrOrders, markQrOrderSettled, syncParentPortal } from './lib/qr-payment.js';
-import { confetti } from './fx.jsx';
 import * as Backup from './lib/backup.js';
 
 const KEY = 'abc_center_db_react_v1', SKEY = 'abc_center_user_react', BKEY = 'abc_center_last_backup_react', BACKUP_DAYS = 7;
@@ -319,8 +318,8 @@ function LoadedStore({ boot, children }) {
     addEventListener('keydown', onKey); return () => removeEventListener('keydown', onKey);
   }, [modal]);
 
-  const act = useCallback((fn, okMsg, celebrate) => { // chạy một thao tác nghiệp vụ, báo kết quả bằng toast
-    try { const r = fn(); if (!commit((typeof r === 'string' ? r : okMsg) || 'Thao tác')) return false; toast(typeof r === 'string' ? r : okMsg || 'Thành công', 'ok'); if (celebrate) confetti(); return true; }
+  const act = useCallback((fn, okMsg) => { // chạy một thao tác nghiệp vụ, báo kết quả bằng toast
+    try { const r = fn(); if (!commit((typeof r === 'string' ? r : okMsg) || 'Thao tác')) return false; toast(typeof r === 'string' ? r : okMsg || 'Thành công', 'ok'); return true; }
     catch (e) { toast(e.message, 'err'); return false; }
   }, [commit, toast]);
   const setAuditRetention = useCallback((days) => {

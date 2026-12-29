@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useStore } from './store.jsx';
 import { cx } from './lib/util.js';
-import { confetti } from './fx.jsx';
 import { Icon } from './icons.jsx';
 
 const V = {
@@ -115,7 +114,7 @@ export function Confirm({ title, message, ok = 'Xác nhận', danger, onConfirm 
 export const useAsk = () => { const { openModal } = useStore(); return (o) => openModal(<Confirm {...o} />); };
 
 /* Hộp thoại có biểu mẫu */
-export function Form({ title, children, onSubmit, ok = 'Lưu', lg, confirm, celebrate, onDone, commitOpts, submitDisabled }) {
+export function Form({ title, children, onSubmit, ok = 'Lưu', lg, confirm, onDone, commitOpts, submitDisabled }) {
   const { closeModal, commit, toast } = useStore();
   const [err, setErr] = useState(''), [asking, setAsking] = useState(false);
   const submit = (e) => {
@@ -126,7 +125,6 @@ export function Form({ title, children, onSubmit, ok = 'Lưu', lg, confirm, cele
       if (commit(msg || title, commitOpts)) {
         closeModal();
         toast(msg || 'Đã lưu', 'ok');
-        if (celebrate) confetti();
         if (onDone) onDone();
       } else {
         setAsking(false);

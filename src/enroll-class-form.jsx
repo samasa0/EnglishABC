@@ -51,7 +51,7 @@ export function EnrollForm({ cid }) {
   };
 
   return (
-    <Form title={`Đăng ký học viên vào lớp ${c.code}`} lg celebrate ok={selected.length ? `Đăng ký ${selected.length} học viên` : 'Đăng ký'}
+    <Form title={`Đăng ký học viên vào lớp ${c.code}`} lg ok={selected.length ? `Đăng ký ${selected.length} học viên` : 'Đăng ký'}
       onSubmit={submit} submitDisabled={!selected.length || extra > 0 || selection.some((row) => row.issue) || upload?.loading}>
       <p className="mb-4 text-sm text-slate-600">{term.name} · Học phí {vnd(course.fee)} · Còn <b>{free} chỗ</b></p>
       <div className="grid gap-x-4 sm:grid-cols-2">

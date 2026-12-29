@@ -4,7 +4,6 @@ import { Icon } from './icons.jsx';
 import { useStore } from './store.jsx';
 import { R } from './lib/rules.js';
 import { by, printReceipt, vnd } from './lib/util.js';
-import { confetti } from './fx.jsx';
 import {
   cancelQrOrder,
   checkPaymentServer,
@@ -102,7 +101,6 @@ export function QrCheckoutModal({ eid, amount, note, onBack }) {
         : `Cộng số dư từ chuyển khoản QR ${ord.orderCode}`;
       if (commit(label)) {
         setSettledInfo(res);
-        confetti();
         toast(
           res.payment
             ? `Đã nhận ${vnd(ord.paidAmount)} qua QR · Lập phiếu ${res.payment.no}`
