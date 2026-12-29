@@ -5,11 +5,11 @@ import { R } from '../lib/rules.js';
 import { ROLE } from '../lib/util.js';
 import { Icon } from '../icons.jsx';
 
-const SHORT_ROLE = { manager: 'Quản lý', enroll: 'Ghi danh', accountant: 'Kế toán', teacher: 'Giáo viên', owner: 'Chủ TT' };
+const SHORT_ROLE = { enroll: 'Ghi danh' };
 const DEMO_PASSWORD = '123456';
 const REMEMBERABLE_LOGIN = 'quanlycoso1';
-const DEMO_LOGINS = new Map([['u1', 'quanlydaotao'], ['u2', 'ghidanh'], ['u3', 'ketoan'], ['u4', 'gv1'], ['u5', 'gv2']]);
-const QUICK_LOGINS = ['quanlydaotao', REMEMBERABLE_LOGIN, 'quanlycoso2', 'chutrungtam'];
+const DEMO_LOGINS = new Map([['u3', 'ketoan'], ['u4', 'gv1'], ['u5', 'gv2']]);
+const QUICK_LOGINS = ['chutrungtam', REMEMBERABLE_LOGIN, 'quanlycoso2', 'ghidanhcoso1', 'ghidanhcoso2', 'ghidanhcoso3', 'ghidanhcoso4'];
 const ACCOUNT_BUTTON = 'min-w-0 cursor-pointer rounded-none border border-[#dce4f2] bg-white px-3 py-2 text-left text-xs hover:border-[#a4c0fb] hover:bg-[#f2f6ff]';
 
 export function Login({ quickCredential }) {
@@ -20,7 +20,11 @@ export function Login({ quickCredential }) {
     ...db.users.filter((u) => !u.branchId && R.isActiveAccount(db, u) && DEMO_LOGINS.get(u.id) === u.username && u.password === DEMO_PASSWORD),
     ...quickUsers,
   ].filter((u) => !seen.has(u.id) && seen.add(u.id));
-  const accountLabel = (u) => db.branches.find((b) => b.id === u.branchId)?.name || SHORT_ROLE[u.role] || ROLE[u.role];
+  const accountLabel = (u) => {
+    const br = db.branches.find((b) => b.id === u.branchId)?.name;
+    if (br) return `${SHORT_ROLE[u.role] || (u.role === 'manager' ? 'QL' : ROLE[u.role])} · ${br.replace(/^ABC\s+/i, '')}`;
+    return SHORT_ROLE[u.role] || ROLE[u.role];
+  };
   const usernameInput = useRef(null), passwordInput = useRef(null);
   const [err, setErr] = useState(''), [lock, setLock] = useState({ locked: false, secs: 0, user: '' }), [showPw, setShowPw] = useState(false);
   const rememberableUser = quickUsers.find((u) => u.username === REMEMBERABLE_LOGIN && u.password !== DEMO_PASSWORD);
@@ -51,7 +55,7 @@ export function Login({ quickCredential }) {
       return setErr(`Sai tên đăng nhập hoặc mật khẩu.${r.left <= 2 ? ` Còn ${r.left} lần thử trước khi bị khóa tạm.` : ''}`);
     }
     if (!R.isActiveAccount(db, u)) {
-      return setErr('Tài khoản giáo viên hiện đang ở trạng thái Nghỉ và không thể đăng nhập.');
+      return setErr(u.role === 'teacher' ? 'Tài khoản giáo viên hiện đang ở trạng thái Nghỉ và không thể đăng nhập.' : 'Tài khoản chưa được gắn với cơ sở hợp lệ.');
     }
     if (u.username === REMEMBERABLE_LOGIN) {
       quickCredential.current = password !== DEMO_PASSWORD && fd.has('rememberQuick') ? { userId: u.id, password } : null;

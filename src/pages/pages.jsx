@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { canPage, branchOfManager, isSystemManager } from '../lib/access.js';
+import { canPage, branchOfManager, isOwner } from '../lib/access.js';
 import { AUDIT_COLUMNS, AUDIT_TYPES, AUDIT_RETENTION, localAuditDay, retentionCutoff, retentionDays } from '../lib/audit.js';
 import { auditExportRows, queryAudit, readAuditDetails } from '../lib/audit-archive.js';
 import { classCounts, lookup, matchesText, opensSoon, route } from '../lib/management.js';
@@ -13,6 +13,7 @@ import { listRequests, matchesStudent, newestClasses, searchKey } from '../lib/e
 import { by, vnd, dmy, TYPE, ROLE, reqDesc, canViewClass, downloadXlsx, printReceipt, printResultSlips, printCertificate } from '../lib/util.js';
 import { BulkShiftForm, DiscountForm, PlanForm, CancelForm, RescheduleForm, ReassignTeacherForm, ResumeForm, VoidForm, RefundForm, FinishForm, NewClassForm, ClassEditForm, ClassCapacityForm, ScheduleForm, EnrollForm, PayForm, ReserveForm, TransferForm, MakeupForm, RejectForm } from '../forms.jsx';
 import { Icon } from '../icons.jsx';
+import { aiStudentRemark } from '../lib/ai-client.js';
 import { GroupedBarChart, HorizontalBarChart, FunnelChart, RingGauge } from '../charts.jsx';
 
 export const Head = ({ title, children }) => (
@@ -170,7 +171,7 @@ export function Dashboard() {
           </div>
         </div>
 
-        {!R.readOnly(user) && <TodoCard db={db} user={user} />}
+        <TodoCard db={db} user={user} />
         <div className="mb-4 flex items-center justify-between">
           <H3><Icon name="chalkboard-user" className="text-[#5c6f91]" /> Các buổi dạy sắp tới</H3>
           <LinkBtn v="ghost" sm href="#/app/timetable">Xem toàn bộ lịch dạy →</LinkBtn>
@@ -220,7 +221,7 @@ export function Dashboard() {
       <div className="fintora-banner rounded-none p-6 md:px-7 md:py-6 text-[#0f172a] shadow-soft mb-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <p className="text-[13px] font-semibold text-[#64748b] mb-1">{branchOfManager(user) ? 'Quản lý cơ sở' : ROLE[user.role]} · {dmy(today)}</p>
+            <p className="text-[13px] font-semibold text-[#64748b] mb-1">{ROLE[user.role]} · {dmy(today)}</p>
             <h1 className="text-2xl md:text-[1.75rem] font-bold tracking-tight text-[#0f172a]">
               Xin chào, {user.name}
             </h1>
@@ -280,7 +281,7 @@ export function Dashboard() {
         ))}
       </div>
 
-      {!R.readOnly(user) && <TodoCard db={db} user={user} />}
+      <TodoCard db={db} user={user} />
 
       {/* Main Operational Panels */}
       {(showClasses || showTimetable) && <div className="grid grid-cols-[minmax(0,1fr)] gap-6 mb-8">
@@ -399,7 +400,8 @@ export function ClassDetail({ id }) {
   const co = by(db, 'courses', c.courseId), ss = R.sessions(db, id), conf = R.confirmed(db, id).length;
   const ens = db.enrollments.filter((e) => e.classId === id
     && (!studentStatus || (studentStatus === 'current' ? R.LIVE.includes(e.status) : e.status === studentStatus))
-    && matchesStudent(by(db, 'students', e.studentId), studentQuery));
+    && matchesStudent(by(db, 'students', e.studentId), studentQuery))
+    .sort((a, b) => (by(db, 'students', a.studentId).code || '').localeCompare(by(db, 'students', b.studentId).code || '', undefined, { numeric: true }));
   const pendingExit = R.pendingExitRequests(db);
   const k = R.can(user, 'klass'), en = R.can(user, 'enroll'), open = ['Mở đăng ký', 'Đang học'].includes(c.status), pre = ['Nháp', 'Mở đăng ký'].includes(c.status);
   const canCancel = pre || (c.status === 'Đang học' && R.held(db, id) === 0 && conf === 0);
@@ -506,14 +508,17 @@ export function Enrollments({ params }) {
     const visible = !view || (view === 'hold' ? deadline >= today && deadline <= U.addDays(today, 2) : debtScope(due.get(e.id), view));
     return visible && (!focus || e.id === focus) && (!es || e.status === es) && (!termId || cls?.termId === termId)
       && (!branch || cls?.branchId === branch) && matchesStudent(students.get(e.studentId) || {}, q, cls?.code);
-  }).reverse();
+  }).sort((a, b) => {
+    const sa = students.get(a.studentId)?.code || '', sb = students.get(b.studentId)?.code || '';
+    return sa.localeCompare(sb, undefined, { numeric: true }) || (classes.get(a.classId)?.code || '').localeCompare(classes.get(b.classId)?.code || '');
+  });
   const { rows, pager } = paginate(expandInstallments(list.map((e) => ({ e, debt: due.get(e.id) })), view), page, setPage, 20);
   const canPay = R.can(user, 'pay'), canReq = R.can(user, 'request');
   const pendingExit = R.pendingExitRequests(db);
   return (
     <>
       <Head title="Quản lý đăng ký học" />
-      <Note>Đăng ký mới được tạo tại <b>Lớp học → chi tiết lớp → Đăng ký học viên</b>. Quản lý đào tạo duyệt các yêu cầu bảo lưu, chuyển lớp, học bù và hủy đăng ký.</Note>
+      {R.can(user, 'enroll') && <Note>Đăng ký mới được tạo tại <b>Lớp học → chi tiết lớp → Đăng ký học viên</b>.</Note>}
       <div className="mb-4 flex flex-wrap gap-2.5">
         <In type="search" className="max-w-xs" aria-label="Tìm đăng ký học" placeholder="Tên, mã học viên, điện thoại, mã lớp…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
         {focus && <Btn sm v="ghost" onClick={() => { setFocus(''); setPage(1); }}>Xem mọi đăng ký</Btn>}
@@ -622,7 +627,6 @@ export function Requests({ params }) {
   const [status, setStatus] = useState(params.get('status') || ''), [termId, setTermId] = useState('');
   const [branchId, setBranch] = useState(''), [page, setPage] = useState(1), [rvPage, setRvPage] = useState(1);
   const [rvStatus, setRvStatus] = useState(''), [rvQuery, setRvQuery] = useState('');
-  const can = R.can(user, 'approve');
   const { rows, pager } = paginate(listRequests(db, { query, type, status, termId, branchId }), page, setPage, 20);
   const reservations = db.reservations.filter((rv) => {
     const cls = by(db, 'classes', by(db, 'enrollments', rv.enrollmentId).classId);
@@ -652,7 +656,7 @@ export function Requests({ params }) {
   return (
     <>
       <Head title="Đơn yêu cầu" />
-      <Note>Hủy đăng ký có thể gửi từ <b>Chi tiết lớp</b> hoặc <b>Đăng ký học</b>. Quản lý đào tạo duyệt đơn và hệ thống kiểm tra lại điều kiện lúc duyệt.</Note>
+      <Note>{isOwner(user) ? 'Chủ trung tâm duyệt đơn chuyển lớp hoặc học bù giữa các cơ sở.' : <>Có thể tạo đơn hủy từ <b>Chi tiết lớp</b> hoặc <b>Đăng ký học</b>. Quản lý cơ sở duyệt đơn trong cơ sở phụ trách.</>}</Note>
       <div className="mb-4 flex flex-wrap gap-2.5">
         <In type="search" className="max-w-xs" aria-label="Tìm đơn yêu cầu" placeholder="Mã đơn, học viên hoặc mã lớp…" value={query} onChange={(e) => { setQuery(e.target.value); setPage(1); }} />
         <Filter aria-label="Chi nhánh" value={branchId} onChange={(e) => { setBranch(e.target.value); setPage(1); }} ph="Tất cả chi nhánh" options={db.branches.map((b) => [b.id, b.name])} />
@@ -663,7 +667,7 @@ export function Requests({ params }) {
       <Table head={['Mã đơn / Loại', 'Học viên', 'Đợt đào tạo', 'Nội dung', 'Lý do', 'Người tạo', 'Trạng thái / kết quả', '']} rows={rows.map(({ request: r, terms }) => (
         <tr key={r.id}><td><b>{TYPE[r.type]}</b><br /><Muted>{r.id}</Muted><br /><Muted>{dmy(r.createdAt)}{r.status === 'Chờ duyệt' && r.createdAt && Number.isFinite(U.parse(r.createdAt).getTime()) && ' · Chờ ' + Math.max(0, Math.round((U.parse(U.today()) - U.parse(r.createdAt)) / 864e5)) + ' ngày'}</Muted></td><td><Stu id={r.studentId} /></td><td className="whitespace-nowrap">{terms.map((id) => by(db, 'terms', id).name).filter(Boolean).join(' → ') || '—'}</td><td>{reqDesc(db, r)}</td><td>{r.reason}</td><td>{r.createdBy}</td>
           <td><Badge t={r.status} />{(r.decidedBy || r.decidedAt) && <div><Muted>{[r.decidedBy, r.decidedAt && dmy(r.decidedAt)].filter(Boolean).join(' · ')}</Muted></div>}{r.status === 'Đã duyệt' && (r.type === 'makeup' || r.result) && <><br /><span className="text-[13px] text-[#1d635d] font-medium">{r.type === 'makeup' ? R.makeupResult(db, r) : r.result}</span></>}{['Từ chối', 'Đã hủy'].includes(r.status) && r.note && <><br /><span className="text-[13px] text-[#b42c43]">{r.note}</span></>}</td>
-          <td>{can && r.status === 'Chờ duyệt' && <div className="flex gap-1.5"><Btn v="ok" sm onClick={() => approve(r)}>Duyệt</Btn><Btn v="bad" sm onClick={() => openModal(<RejectForm id={r.id} />)}>Từ chối</Btn></div>}</td></tr>
+          <td>{r.status === 'Chờ duyệt' && R.canDecideRequest(db, user, r) && <div className="flex gap-1.5"><Btn v="ok" sm onClick={() => approve(r)}>Duyệt</Btn><Btn v="bad" sm onClick={() => openModal(<RejectForm id={r.id} />)}>Từ chối</Btn></div>}</td></tr>
       ))} />
       {pager}
       <H3>Phiếu bảo lưu hiện có</H3>
@@ -686,7 +690,11 @@ export function Attendance({id}) {
   const today = U.today();
   const recent = U.addDays(today, -45), requested = id ? R.by(db, 'sessions', id)?.date : null;
   const [from, setFrom] = useState(requested && requested < recent ? requested : recent), [to, setTo] = useState(today), [pick, setPick] = useState(id || null), [draft, setDraft] = useState({}), [reason, setReason] = useState('');
-  const attendable = (s) => { const st = by(db, 'classes', s.classId).status; return st === 'Đang học' || (st === 'Kết thúc' && s.held && user.role === 'manager'); };
+  const canGrade = R.can(user, 'grade');
+  const attendable = (s) => {
+    const status = by(db, 'classes', s.classId).status;
+    return (canGrade || s.held) && (status === 'Đang học' || (status === 'Kết thúc' && s.held && user.role === 'manager'));
+  };
   const list = db.sessions.filter((s) => s.date <= today && s.date >= from && s.date <= to && attendable(s) && (user.role !== 'teacher' || s.teacherId === user.teacherId)).sort((a, b) => b.date.localeCompare(a.date) || b.start.localeCompare(a.start));
   const filters = (
     <div className="mb-4 flex flex-wrap items-center gap-2.5">
@@ -694,38 +702,41 @@ export function Attendance({id}) {
       <label className="flex items-center gap-1.5 text-sm text-slate-500">đến <In type="date" className="w-auto" value={to} max={today} onChange={(e) => { setTo(e.target.value); setPick(null); }} /></label>
     </div>
   );
-  if (!list.length) return <><Head title="Điểm danh" />{filters}<Note>Không có buổi học nào cần điểm danh trong khoảng thời gian này (chỉ lớp đang học).</Note></>;
-  const sid = list.some((s) => s.id === pick) ? pick : list[0].id, s = by(db, 'sessions', sid), rows = R.attendees(db, sid);
+  const title = canGrade ? 'Điểm danh buổi học' : 'Điều chỉnh điểm danh';
+  if (!list.length) return <><Head title={title} />{filters}<Note>{canGrade ? 'Không có buổi học nào cần điểm danh trong khoảng thời gian này.' : 'Không có buổi học đã lưu điểm danh trong khoảng thời gian này.'}</Note></>;
+  const sid = list.some((s) => s.id === pick) ? pick : list[0].id, s = by(db, 'sessions', sid);
   const old = s.held && s.date < U.addDays(today, -CFG.attendanceEditDays);
   const locked = old && user.role === 'teacher';
   const recOf = (e) => db.attendance.find((x) => x.sessionId === sid && x.enrollmentId === e.id);
+  const rows = R.attendees(db, sid).filter(({ e }) => canGrade || recOf(e));
   const val = (e, field, fallback) => draft[sid]?.[e.id]?.[field] ?? recOf(e)?.[field] ?? fallback;
   const setField = (e, field, value) => setDraft((prev) => ({ ...prev, [sid]: { ...prev[sid], [e.id]: { ...prev[sid]?.[e.id], [field]: value } } }));
   const setAll = (status) => setDraft((prev) => ({ ...prev, [sid]: Object.fromEntries(rows.map(({ e }) => [
     e.id, { ...prev[sid]?.[e.id], status },
   ])) }));
   const save = () => {
-    const entries = rows.map(({ e }) => ({ enrollmentId: e.id, status: val(e, 'status', 'Có mặt'), hw: val(e, 'hw', ''), absenceReason: val(e, 'absenceReason', '') }));
-    if (act(() => R.markAttendance(db, user, sid, entries, reason), 'Đã lưu điểm danh và điểm BTVN')) { setDraft({}); setReason(''); }
+    const entries = rows.map(({ e }) => ({ enrollmentId: e.id, status: val(e, 'status', 'Có mặt'),
+      hw: canGrade ? val(e, 'hw', '') : undefined, absenceReason: val(e, 'absenceReason', '') }));
+    if (act(() => R.markAttendance(db, user, sid, entries, reason), canGrade ? 'Đã lưu điểm danh và điểm BTVN' : 'Đã cập nhật điểm danh')) { setDraft({}); setReason(''); }
   };
   return (
     <>
-      <Head title="Điểm danh buổi học" />
+      <Head title={title} />
       {filters}
       <div className="mb-4"><Sel className="max-w-md" value={sid} onChange={(e) => { setPick(e.target.value); setDraft({}); setReason(''); }} options={list.map((x) => [x.id, `${dmy(x.date)} ${x.start} · ${by(db, 'classes', x.classId).code} · buổi ${x.no}${x.held ? ' ✔' : ''}`])} /></div>
-      {old && <Note>Buổi học đã quá {CFG.attendanceEditDays} ngày: {user.role === 'teacher' ? 'chỉ Quản lý đào tạo được sửa điểm danh.' : 'sửa điểm danh cần nhập lý do và mọi thay đổi được lưu lịch sử.'}</Note>}
-      <div className="mb-3 flex gap-2">{['Có mặt', 'Vắng'].map((v) => <Btn key={v} v="ghost" disabled={locked} onClick={() => setAll(v)}>Tất cả {v.toLowerCase()}</Btn>)}</div>
+      {old && <Note>Buổi học đã quá {CFG.attendanceEditDays} ngày. {user.role === 'teacher' ? 'Quản lý cơ sở phụ trách sửa điểm danh.' : 'Khi sửa điểm danh, cần nhập lý do. Hệ thống lưu lịch sử thay đổi.'}</Note>}
+      {canGrade && <div className="mb-3 flex gap-2">{['Có mặt', 'Vắng'].map((v) => <Btn key={v} v="ghost" disabled={locked} onClick={() => setAll(v)}>Tất cả {v.toLowerCase()}</Btn>)}</div>}
       <Table head={['Học viên', 'Trạng thái', 'Lý do nghỉ', `Điểm BTVN (0–${CFG.maxScore})`]} rows={rows.map(({ e, makeup }) => {
         const rec = recOf(e), name = by(db, 'students', e.studentId).name, status = val(e, 'status', 'Có mặt');
         return (
           <tr key={e.id}><td><Stu id={e.studentId} /><div className="flex gap-1">{makeup && <Badge t="Học bù" />}{rec?.history?.length > 0 && <span title={rec.history.map((h) => [dmy(h.at), h.by, `${h.from} → ${h.to}`, h.reason, h.toReason].filter(Boolean).join(' · ')).join('\n')}><Badge t="Đã sửa" c="amber" /></span>}</div></td>
             <td><Sel className="min-w-36" aria-label={`Điểm danh ${name}`} disabled={locked} value={status} options={statuses(R.ATTENDANCE)} onChange={(ev) => setField(e, 'status', ev.target.value)} /></td>
             <td>{R.isAbsent(status) ? <In className="min-w-40" aria-label={`Lý do nghỉ của ${name}`} maxLength={300} placeholder={status === 'Nghỉ có phép' ? 'Bắt buộc' : 'Nếu đã biết'} disabled={locked} value={val(e, 'absenceReason', '')} onChange={(ev) => setField(e, 'absenceReason', ev.target.value)} /> : '—'}</td>
-            <td><In className="!w-24" type="number" inputMode="decimal" min="0" max={CFG.maxScore} step="0.25" placeholder="—" aria-label={`Điểm BTVN ${name}`} disabled={locked} value={val(e, 'hw', '')} onChange={(ev) => setField(e, 'hw', ev.target.value)} /></td></tr>
+            <td>{canGrade ? <In className="!w-24" type="number" inputMode="decimal" min="0" max={CFG.maxScore} step="0.25" placeholder="—" aria-label={`Điểm BTVN ${name}`} disabled={locked} value={val(e, 'hw', '')} onChange={(ev) => setField(e, 'hw', ev.target.value)} /> : (rec?.hw ?? '—')}</td></tr>
         );
       })} />
       {old && user.role !== 'teacher' && <div className="mb-3 max-w-md"><In placeholder="Lý do sửa điểm danh (bắt buộc)" value={reason} onChange={(e) => setReason(e.target.value)} /></div>}
-      <div className="flex flex-wrap items-center gap-3"><Btn disabled={old && user.role === 'teacher'} onClick={save}>{s.held ? 'Cập nhật điểm danh & điểm BTVN' : 'Lưu điểm danh & điểm BTVN'}</Btn><LinkBtn v="ghost" href="#/app/scores"><Icon name="star" className="mr-1.5" /> Xem bảng điểm lớp</LinkBtn></div>
+      <div className="flex flex-wrap items-center gap-3"><Btn disabled={locked || !rows.length} onClick={save}>{canGrade ? (s.held ? 'Cập nhật điểm danh & điểm BTVN' : 'Lưu điểm danh & điểm BTVN') : 'Cập nhật điểm danh'}</Btn><LinkBtn v="ghost" href="#/app/scores"><Icon name="star" className="mr-1.5" /> Xem bảng điểm lớp</LinkBtn></div>
     </>
   );
 }
@@ -765,26 +776,63 @@ function TeacherStats({ db, user, stats }) {
 
 /* ---------------- Nhận xét giáo viên + in phiếu kết quả / giấy chứng nhận ---------------- */
 function RemarkTable({ db, user, sh }) {
-  const { act, toast } = useStore(), [txt, setTxt] = useState({}), isMgr = R.can(user, 'klass');
+  const { act, toast } = useStore(), [txt, setTxt] = useState({}), [aiBusy, setAiBusy] = useState({}), [aiMeta, setAiMeta] = useState({}), isMgr = R.can(user, 'klass');
+  const canGrade = R.can(user, 'grade');
+  const course = R.by(db, 'courses', sh.cls.courseId) || {};
   const val = (r) => (txt[r.e.id] !== undefined ? txt[r.e.id] : (r.e.remark ? r.e.remark.text : ''));
   const save = (r) => act(() => R.saveRemark(db, user, r.e.id, val(r))) && setTxt((t) => { const n = { ...t }; delete n[r.e.id]; return n; });
+  const suggestAi = async (r) => {
+    const id = r.e.id;
+    setAiBusy((b) => ({ ...b, [id]: true }));
+    try {
+      const res = await aiStudentRemark({
+        studentName: r.st.name,
+        studentCode: r.st.code,
+        classCode: sh.cls.code,
+        courseName: course.name || sh.cls.code,
+        examMax: R.examMax(course),
+        rate: r.rate,
+        present: r.present,
+        absent: r.absent,
+        absentStreak: R.absentStreak(db, r.e),
+        avgHw: r.avg,
+        entryScore: r.e.entryScore ?? null,
+        finalScore: r.e.finalScore ?? null,
+        entrySkills: r.e.entrySkills || null,
+        finalSkills: r.e.finalSkills || null,
+      });
+      setTxt((t) => ({ ...t, [id]: res.remarkText }));
+      setAiMeta((m) => ({ ...m, [id]: res }));
+      toast(`AI (${res.provider === 'gemini' ? 'Gemini' : 'ABC AI'}) đã soạn nhận xét cho ${r.st.name} – bạn có thể chỉnh sửa trước khi Lưu.`, 'ok');
+    } catch (err) {
+      toast(err.message || 'Không gọi được AI gợi ý nhận xét.', 'err');
+    } finally {
+      setAiBusy((b) => ({ ...b, [id]: false }));
+    }
+  };
   const slip = (list) => { try { if (!printResultSlips(list.map((r) => R.resultSlip(db, user, r.e.id)))) toast('Trình duyệt đang chặn cửa sổ in. Hãy cho phép cửa sổ bật lên rồi thử lại.', 'err'); } catch (e) { toast(e.message, 'err'); } };
   const cert = (r) => { try { if (!printCertificate(R.certificate(db, user, r.e.id))) toast('Trình duyệt đang chặn cửa sổ in. Hãy cho phép cửa sổ bật lên rồi thử lại.', 'err'); } catch (e) { toast(e.message, 'err'); } };
   const done = sh.rows.filter((r) => r.e.remark).length;
+  const riskBadge = {
+    high: ['Nguy cơ cao', 'border-rose-200 bg-rose-50 text-rose-700'],
+    warning: ['Cần lưu ý', 'border-amber-200 bg-amber-50 text-amber-800'],
+    safe: ['Tiến độ tốt', 'border-emerald-200 bg-emerald-50 text-emerald-700'],
+  };
   return (
     <div data-testid="remark-table" className="mb-5">
       <div className="no-print mb-3 flex flex-wrap items-center gap-2"><Btn v="ghost" onClick={() => slip(sh.rows)}><Icon name="print" className="mr-1.5" /> In phiếu kết quả cả lớp ({sh.rows.length})</Btn><span className="text-sm text-slate-500">Đã nhận xét {done}/{sh.rows.length} học viên{isMgr && sh.cls.status === 'Kết thúc' ? ' · Giấy chứng nhận cấp cho học viên Hoàn thành có chuyên cần ≥ ' + CFG.certMinAttendance + '%' : ''}</span></div>
       <div className="table-card overflow-auto rounded-none border border-[#e2eaf6] bg-white shadow-soft">
         <table className="w-full min-w-[820px] text-sm">
-          <thead><tr className="bg-[#f7f9fc] text-[12.5px] font-semibold uppercase tracking-wide text-[#52627e]"><th className="px-4 py-3.5 text-left">Học viên</th><th className="px-3 py-3.5 text-center">Chuyên cần</th><th className="px-3 py-3.5 text-center">BTVN TB</th><th className="w-[38%] px-3 py-3.5 text-left">Nhận xét của giáo viên</th><th className="px-3 py-3.5 text-right">Thao tác</th></tr></thead>
-          <tbody>{sh.rows.map((r) => { const ck = R.certCheck(db, r.e, r), dirty = txt[r.e.id] !== undefined && txt[r.e.id].trim() !== (r.e.remark ? r.e.remark.text : ''); return (
+          <thead><tr className="bg-[#f7f9fc] text-[12.5px] font-semibold uppercase tracking-wide text-[#52627e]"><th className="px-4 py-3.5 text-left">Học viên</th><th className="px-3 py-3.5 text-center">Chuyên cần</th><th className="px-3 py-3.5 text-center">BTVN TB</th><th className="w-[40%] px-3 py-3.5 text-left">Nhận xét của giáo viên</th><th className="px-3 py-3.5 text-right">Thao tác</th></tr></thead>
+          <tbody>{sh.rows.map((r) => { const ck = R.certCheck(db, r.e, r), dirty = txt[r.e.id] !== undefined && txt[r.e.id].trim() !== (r.e.remark ? r.e.remark.text : ''), ai = aiMeta[r.e.id], rb = ai && riskBadge[ai.riskLevel]; return (
             <tr key={r.e.id} data-testid={`rm-${r.st.code}`} className="border-t border-[#edf2fa] align-top">
               <td className="whitespace-nowrap px-4 py-3 font-semibold text-[#132347]">{r.st.name}<br /><span className="text-[13px] font-normal text-[#64748b]">{r.st.code}</span></td>
               <td className="px-3 py-3 text-center font-bold">{r.rate === null ? '—' : `${r.rate}%`}</td>
               <td className="px-3 py-3 text-center font-bold">{r.avg === null ? '—' : String(r.avg).replace('.', ',')}</td>
-              <td className="px-3 py-3"><textarea rows={2} maxLength={R.REMARK_MAX} value={val(r)} onChange={(e) => setTxt((t) => ({ ...t, [r.e.id]: e.target.value }))} placeholder="Nhận xét về thái độ học, tiến bộ, điểm cần cải thiện…" className="w-full resize-y rounded-none border border-[#d4dff2] bg-white px-3 py-2 text-sm focus:border-[#3458c4] focus:outline-none" />{r.e.remark && !dirty && <div className="mt-1 text-[13px] text-[#64748b]">{r.e.remark.by} · {dmy(r.e.remark.at)}</div>}</td>
+              <td className="px-3 py-3">{canGrade ? <textarea rows={3} maxLength={R.REMARK_MAX} value={val(r)} onChange={(e) => setTxt((t) => ({ ...t, [r.e.id]: e.target.value }))} placeholder="Nhận xét về thái độ học, tiến bộ, điểm cần cải thiện…" className="w-full resize-y rounded-none border border-[#d4dff2] bg-white px-3 py-2 text-sm focus:border-[#3458c4] focus:outline-none" /> : <span className="whitespace-pre-wrap">{r.e.remark?.text || '—'}</span>}{rb && <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs"><span className={`inline-block border px-2 py-0.5 font-semibold ${rb[1]}`}>AI: {rb[0]}</span>{ai.riskFactors?.[0] && <span className="text-slate-600">{ai.riskFactors[0]}</span>}</div>}{ai?.evidence?.summary && <div className="mt-1 text-[11.5px] leading-snug text-slate-500"><span className="font-semibold text-slate-600">Căn cứ:</span> {ai.evidence.summary}</div>}{r.e.remark && !dirty && <div className="mt-1 text-[13px] text-[#64748b]">{r.e.remark.by} · {dmy(r.e.remark.at)}</div>}</td>
               <td className="px-3 py-2 text-right"><div className="flex flex-wrap justify-end gap-1.5">
-                <Btn sm disabled={!dirty} onClick={() => save(r)}>Lưu</Btn>
+                {canGrade && <Btn sm v="ghost" disabled={aiBusy[r.e.id]} onClick={() => suggestAi(r)}><Icon name="wand-magic-sparkles" className="mr-1 text-[#2557d6]" /> {aiBusy[r.e.id] ? 'Đang viết…' : 'AI viết'}</Btn>}
+                {canGrade && <Btn sm disabled={!dirty} onClick={() => save(r)}>Lưu</Btn>}
                 <Btn sm v="ghost" onClick={() => slip([r])}><Icon name="print" className="mr-1" /> Phiếu</Btn>
                 {isMgr && sh.cls.status === 'Kết thúc' && <Btn sm v="ghost" disabled={!ck.ok} title={ck.ok ? 'In giấy chứng nhận' : ck.why} onClick={() => cert(r)}><Icon name="graduation-cap" className="mr-1" /> Chứng nhận</Btn>}
               </div></td>
@@ -825,7 +873,7 @@ export function Scores() {
         <div className="lift rounded-none border border-[#e2eaf6] bg-white p-5 shadow-soft"><div className="text-[13px] font-semibold text-[#52627e]">Điểm BTVN trung bình lớp</div><div className="mt-1.5 text-3xl font-extrabold text-[#132347]">{sh.classAvg === null ? '—' : fmt(sh.classAvg)}</div></div>
         <div className="lift rounded-none border border-[#e2eaf6] bg-white p-5 shadow-soft"><div className="text-[13px] font-semibold text-[#52627e]">Chuyên cần trung bình</div><div className="mt-1.5 text-3xl font-extrabold text-[#132347]">{sh.classRate === null ? '—' : `${sh.classRate}%`}</div></div>
       </div>
-      {!sh.rows.length ? <Note>Lớp chưa có học viên.</Note> : tab === 'rm' ? <RemarkTable db={db} user={user} sh={sh} /> : tab === 'exam' ? <ExamTable key={sh.cls.id} sh={sh} /> : (
+      {!sh.rows.length ? <Note>Lớp chưa có học viên.</Note> : tab === 'rm' ? <RemarkTable key={sh.cls.id} db={db} user={user} sh={sh} /> : tab === 'exam' ? <ExamTable key={sh.cls.id} sh={sh} /> : (
         <div className="table-card mb-5 overflow-auto rounded-none border border-[#e2eaf6] bg-white shadow-soft">
           <table className="w-full min-w-max text-sm">
             <thead><tr className="bg-[#f7f9fc] text-[12.5px] font-semibold uppercase tracking-wide text-[#52627e]"><th className="sticky left-0 z-10 bg-[#f7f9fc] px-4 py-3.5 text-left">Học viên</th>{sh.sessions.map((x) => <th key={x.id} className="px-2 py-3 text-center font-semibold" title={dmy(x.date)}>B{x.no}<br /><span className="text-[12px] font-normal normal-case text-[#64748b]">{sDate(x)}</span></th>)}{tab === 'hw' ? <><th className="px-3 py-3.5 text-center">Số bài</th><th className="px-3 py-3.5 text-center">Điểm TB</th></> : <><th className="px-3 py-3.5 text-center">Có mặt</th><th className="px-3 py-3.5 text-center">Vắng</th><th className="px-3 py-3.5 text-center">Chuyên cần</th></>}</tr></thead>
@@ -834,7 +882,7 @@ export function Scores() {
           </table>
         </div>
       )}
-      <p className="text-sm text-[#5c6f91]">✓ Có mặt · M Đi muộn · P Nghỉ có phép · <span className="font-semibold text-[#b42c43]">{R.attendanceMark('Vắng')}</span> Vắng · B Đã học bù. Đi muộn và buổi đã học bù được tính vào chuyên cần. Nhập điểm bài tập ở trang <a href="#/app/attendance" className="font-semibold text-[#3458c4] underline">Điểm danh</a>.</p>
+      <p className="text-sm text-[#5c6f91]">✓ Có mặt · M Đi muộn · P Nghỉ có phép · <span className="font-semibold text-[#b42c43]">{R.attendanceMark('Vắng')}</span> Vắng · B Đã học bù. Đi muộn và buổi đã học bù được tính vào chuyên cần. {R.can(user, 'grade') && <>Nhập điểm bài tập ở trang <a href="#/app/attendance" className="font-semibold text-[#3458c4] underline">Điểm danh</a>.</>}</p>
     </>
   );
 }
@@ -842,6 +890,7 @@ export function Scores() {
 function ExamTable({ sh }) {
   const { db, user, act } = useStore();
   const [skill, setSkill] = useState('overall'), [draft, setDraft] = useState({});
+  const canGrade = R.can(user, 'grade');
   const options = [['overall', 'Điểm tổng'], ...R.SKILLS], stages = [['entry', 'Đầu vào'], ['final', 'Cuối kỳ']];
   const stored = (e, key, stage) => (key === 'overall' ? e[stage + 'Score'] : e[stage + 'Skills']?.[key]) ?? '';
   const value = (e, key, stage) => draft[e.id]?.[key]?.[stage] ?? stored(e, key, stage);
@@ -878,12 +927,12 @@ function ExamTable({ sh }) {
     </div>
     <Table head={['Học viên', 'Đầu vào', 'Cuối kỳ', 'Tiến bộ']} rows={sh.rows.map(({ e, st }) => <tr key={e.id}>
       <td><b>{st.name}</b><br /><Muted>{st.code}</Muted></td>
-      {stages.map(([stage, label]) => <td key={stage}><In className="!w-28" inputMode="decimal" value={value(e, skill, stage)}
-        onChange={(ev) => edit(e.id, stage, ev.target.value)} aria-label={`Điểm ${label.toLowerCase()} của ${st.name}`} /></td>)}
+      {stages.map(([stage, label]) => <td key={stage}>{canGrade ? <In className="!w-28" inputMode="decimal" value={value(e, skill, stage)}
+        onChange={(ev) => edit(e.id, stage, ev.target.value)} aria-label={`Điểm ${label.toLowerCase()} của ${st.name}`} /> : (stored(e, skill, stage) === '' ? '—' : stored(e, skill, stage))}</td>)}
       <td className="font-bold">{fmt(gain(e, skill))}</td>
     </tr>)} />
     <div className="mt-4 flex flex-wrap gap-3">
-      <Btn disabled={!dirty.length} onClick={save}>Lưu điểm thi{dirty.length ? ` (${dirty.length})` : ''}</Btn>
+      {canGrade && <Btn disabled={!dirty.length} onClick={save}>Lưu điểm thi{dirty.length ? ` (${dirty.length})` : ''}</Btn>}
       <Btn v="ghost" onClick={exportXlsx}><Icon name="file-xls" className="mr-1.5" /> Xuất Excel</Btn>
     </div>
   </>;
@@ -893,7 +942,7 @@ function ExamTable({ sh }) {
 export function Timekeeping() {
   const { db, user, act, openModal } = useStore();
   const today = U.today(), [month, setMonth] = useState(today.slice(0, 7)), [tid, setTid] = useState(''), [sel, setSel] = useState({});
-  if (!R.can(user, 'approve')) return <Note>Chỉ Quản lý đào tạo được chấm công và xác nhận ca dạy của giáo viên.</Note>;
+  if (!R.can(user, 'approve')) return <Note>Quản lý cơ sở xác nhận ca dạy của giáo viên.</Note>;
   const tk = R.timekeeping(db, { month }), pick = tk.rows.some((r) => r.teacher.id === tid) ? tid : (tk.rows.find((r) => r.awaiting > 0) || tk.rows[0] || { teacher: {} }).teacher.id;
   const cur = tk.rows.find((r) => r.teacher.id === pick), st = (x) => (x.confirm && x.confirm.status) || (x.held ? 'Chờ xác nhận' : '');
   const chosen = cur ? cur.list.filter((x) => sel[x.id] && x.held).map((x) => x.id) : [];
@@ -909,7 +958,7 @@ export function Timekeeping() {
   ] }]);
   return (
     <>
-      <Head title="Chấm công giảng dạy"><LinkBtn v="ghost" href="#/app/finance/payroll">Bảng thù lao</LinkBtn><Btn v="ghost" className="no-print" onClick={exportXlsx}><Icon name="file-xls" className="mr-1.5" /> Xuất bảng chấm công (Excel)</Btn></Head>
+      <Head title="Chấm công giảng dạy">{canPage(user, 'finance') && <LinkBtn v="ghost" href="#/app/finance/payroll">Bảng thù lao</LinkBtn>}<Btn v="ghost" className="no-print" onClick={exportXlsx}><Icon name="file-xls" className="mr-1.5" /> Xuất bảng chấm công (Excel)</Btn></Head>
       <Note>Giáo viên điểm danh học viên, sau đó quản lý xác nhận ca. Với buổi có phân công trợ giảng, hãy ghi nhận có mặt hoặc vắng trước khi duyệt. Thay đổi điểm danh sau khi duyệt sẽ đưa ca về chờ xác nhận lại.</Note>
       <div className="no-print mb-4 flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-2 text-sm font-bold text-slate-600">Tháng <In type="month" className="!w-auto" value={month} max={today.slice(0, 7)} onChange={(e) => { if (e.target.value) { setMonth(e.target.value); setSel({}); } }} /></label>
@@ -1329,7 +1378,7 @@ export function AuditPage({ params }) {
   const [cursors, setCursors] = useState([null]), [result, setResult] = useState(null), [exporting, setExporting] = useState(false);
   const before = cursors.at(-1), pending = db.audit || [];
   const days = retentionDays(db.meta.auditRetentionDays), cutoff = retentionCutoff(days);
-  const ownBranch = branchOfManager(user), canSetRetention = isSystemManager(user);
+  const ownBranch = branchOfManager(user), canSetRetention = isOwner(user);
   const key = JSON.stringify([user.id, user.role, ownBranch, ver, cutoff, filters, before]);
   useEffect(() => {
     let active = true;

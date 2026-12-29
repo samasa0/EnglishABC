@@ -2,10 +2,11 @@ import { Btn, Badge, Table, Form, Fld, In, Area, Sel, Row2, H3, LinkBtn } from '
 import { useStore } from './store.jsx';
 import { R, U, CFG, RuleError } from './lib/rules.js';
 import { by, vnd, dmy, enLabel } from './lib/util.js';
-import { canPage } from './lib/access.js';
+import { canPage, leadBranch } from './lib/access.js';
 import { route } from './lib/management.js';
 import { printReceipt, reqDesc, TYPE } from './lib/util.js';
-import { pendingCancellationIds } from './lib/enrollment-tools.js';
+import { enrollmentClassOptions, pendingCancellationIds } from './lib/enrollment-tools.js';
+import { QrCheckoutModal } from './qr-checkout.jsx';
 import * as Backup from './lib/backup.js';
 import { useEffect, useState } from 'react';
 
@@ -86,27 +87,45 @@ function AssistantField({ id }) {
 
 export { EnrollForm } from './enroll-class-form.jsx';
 
-export function RegisterStudentForm({ studentId, leadId, renewFrom, onDone }) {
+export function RegisterStudentForm({ studentId, leadId, renewFrom, classId, onDone }) {
   const { db, user } = useStore();
   const student = by(db, 'students', studentId), lead = by(db, 'leads', leadId);
-  const recommended = lead.placement?.courseId || student.placement?.courseId;
-  const classes = db.classes.filter((c) => {
-    try { R.enrollCheck(db, studentId, c.id); return true; }
-    catch (e) { if (e instanceof RuleError) return false; throw e; }
-  }).sort((a, b) => Number(b.courseId === recommended) - Number(a.courseId === recommended) || (a.startDate || '').localeCompare(b.startDate || ''));
+  const placement = renewFrom ? { courseId: student.placement?.courseId } : lead.placement || student.placement;
+  const branchId = placement?.level ? leadBranch(db, lead) || student.branchId : '';
+  const classes = enrollmentClassOptions(db, { studentId, placement, branchId });
+  const selected = classes.some(({ cls }) => cls.id === classId) ? classId : '';
   return (
     <Form title={`${renewFrom ? 'Đăng ký khóa tiếp theo' : 'Đăng ký lớp'} · ${student.name}`} ok="Đăng ký" onDone={onDone}
       onSubmit={classes.length ? (fd) => {
         R.enroll(db, user, studentId, fd.get('classId'), { leadId, renewFrom });
         return 'Đã đăng ký lớp · chờ đóng học phí';
       } : undefined}>
+      {classId && !selected && <Hint>Lớp đã chọn hiện không đủ điều kiện ghi danh cho học viên này.</Hint>}
       {classes.length ? <>
-        <Fld label="Lớp học"><Sel name="classId" required ph="Chọn lớp đủ điều kiện" options={classes.map((c) => [
-          c.id, `${c.code} · ${by(db, 'courses', c.courseId).name} · ${dmy(c.startDate)} · ${vnd(by(db, 'courses', c.courseId).fee)}${c.courseId === recommended ? ' · Đề xuất' : ''}`,
+        <Fld label="Lớp học"><Sel name="classId" required defaultValue={selected} ph="Chọn lớp đủ điều kiện" options={classes.map(({ cls, course, match }) => [
+          cls.id, [cls.code, course.name, by(db, 'branches', cls.branchId).name, dmy(cls.startDate), vnd(course.fee),
+            match === 2 ? 'Khóa đề xuất' : match === 1 ? 'Cùng trình độ' : ''].filter(Boolean).join(' · '),
         ])} /></Fld>
         <Hint>Đăng ký chuyển sang chờ đóng học phí. Hệ thống xác nhận chỗ khi học viên đóng đủ mức quy định.</Hint>
       </> : <Hint>Hiện chưa có lớp mở còn chỗ và phù hợp lịch của học viên.</Hint>}
     </Form>
+  );
+}
+
+export function PlacementClassSuggestions({ studentId, placement, branchId, onSelect }) {
+  const { db } = useStore();
+  const suggestions = enrollmentClassOptions(db, { studentId, placement, branchId, suggestionsOnly: true });
+  return (
+    <section className="mb-5">
+      <H3>Lớp học gợi ý</H3>
+      {suggestions.length ? <Table head={['Lớp', 'Lịch học', 'Học phí', 'Chỗ trống', ...(onSelect ? [''] : [])]} right={[2, 3]}
+        rows={suggestions.map(({ cls, course, seats, match }) => <tr key={cls.id}>
+          <td><b>{cls.code}</b> · {course.name}<div className="text-xs text-slate-600">{by(db, 'branches', cls.branchId).name} · {match === 2 ? 'Khóa đề xuất' : 'Cùng trình độ'}</div></td>
+          <td>{R.scheduleText(cls)}{cls.startDate && <div className="text-xs text-slate-600">Khai giảng {dmy(cls.startDate)}</div>}</td>
+          <td className="text-right">{vnd(course.fee)}</td><td className="text-right">{seats}</td>
+          {onSelect && <td><Btn sm v="ghost" aria-label={`Chọn lớp ${cls.code}`} onClick={() => onSelect(cls.id)}>Chọn lớp</Btn></td>}
+        </tr>)} /> : <Hint>Hiện chưa có lớp còn chỗ và phù hợp với kết quả đầu vào.</Hint>}
+    </section>
   );
 }
 
@@ -145,22 +164,39 @@ export function ResumeForm({ rvId }) {
 }
 
 export function PayForm({ eid }) {
-  const { db, user } = useStore();
+  const { db, user, openModal } = useStore();
   const e = by(db, 'enrollments', eid), st = by(db, 'students', e.studentId), due = R.due(db, e);
+  const [amount, setAmount] = useState(String(due));
+  const [method, setMethod] = useState('Tiền mặt');
+  const [note, setNote] = useState('');
   const pendingCancel = pendingCancellationIds(db).has(eid);
   const confirm = pendingCancel
     ? 'Đăng ký đang chờ duyệt hủy. Bạn xác nhận vẫn ghi nhận khoản thu?'
     : 'Bạn có chắc chắn muốn ghi nhận khoản thu này?';
+  const validQrAmount = Number(amount) > 0 && Number(amount) <= due;
   return (
     <Form title={`Thu học phí – ${st.name}`} ok="Ghi nhận thu" celebrate confirm={confirm} onSubmit={(fd) => { const p = R.addPayment(db, user, eid, { amount: fd.get('amount'), method: fd.get('method'), note: fd.get('note') }); return `Đã lập phiếu thu ${p.no}`; }}>
       {pendingCancel && <p role="status" className="mb-3 border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-        Đăng ký đang chờ duyệt hủy. Hãy kiểm tra với Quản lý đào tạo trước khi ghi nhận khoản thu.
+        Đăng ký đang chờ duyệt hủy. Hãy kiểm tra với Quản lý cơ sở trước khi ghi nhận khoản thu.
       </p>}
       <p className="mb-3">Lớp <b>{by(db, 'classes', e.classId).code}</b> · {R.hasExitSettlement(e) ? 'phí các buổi đã học' : 'học phí'} {vnd(R.feeToCollect(e))}
         {!R.hasExitSettlement(e) && e.discount && <> (đã giảm {vnd(e.discount.amount)}: {e.discount.reason})</>} · còn nợ <b>{vnd(due)}</b></p>
-      <Fld label="Số tiền (đ)"><In required type="number" name="amount" defaultValue={due} min="1" max={due} /></Fld>
-      <Fld label="Hình thức"><Sel required name="method" options={[['Tiền mặt', 'Tiền mặt'], ['Chuyển khoản', 'Chuyển khoản'], ...(st.balance > 0 ? [['Số dư', `Trừ số dư (${vnd(st.balance)})`]] : [])]} /></Fld>
-      <Fld label="Ghi chú"><In name="note" /></Fld>
+      <Fld label="Số tiền (đ)"><In required type="number" name="amount" value={amount} onChange={(ev) => setAmount(ev.target.value)} min="1" max={due} /></Fld>
+      <Fld label="Hình thức"><Sel required name="method" value={method} onChange={(ev) => setMethod(ev.target.value)} options={[['Tiền mặt', 'Tiền mặt'], ['Chuyển khoản', 'Chuyển khoản'], ...(st.balance > 0 ? [['Số dư', `Trừ số dư (${vnd(st.balance)})`]] : [])]} /></Fld>
+      {method === 'Chuyển khoản' && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border border-blue-200 bg-[#f4f8ff] px-3.5 py-2.5 text-sm">
+          <div className="text-[#132347]">
+            <div className="font-semibold">Quét mã VietQR tự động xác nhận (SePay)</div>
+            <div className="text-xs text-slate-600">Tự động nhận Webhook SePay, lập phiếu thu và xác nhận chỗ khi tiền về.</div>
+          </div>
+          <Btn sm v="pri" disabled={!validQrAmount} onClick={() => openModal(
+            <QrCheckoutModal eid={eid} amount={Number(amount)} note={note} onBack={() => openModal(<PayForm eid={eid} />)} />
+          )}>
+            Tạo mã QR tự động
+          </Btn>
+        </div>
+      )}
+      <Fld label="Ghi chú"><In name="note" value={note} onChange={(ev) => setNote(ev.target.value)} /></Fld>
     </Form>
   );
 }
@@ -224,6 +260,9 @@ export function ProfileView({ id }) {
   const { db, user, openModal, closeModal, toast } = useStore();
   const [tab, setTab] = useState('identity');
   const s = by(db, 'students', id), ens = db.enrollments.filter((e) => e.studentId === id).reverse(), rvs = db.reservations.filter((v) => v.studentId === id);
+  const selectPlacementClass = R.can(user, 'enroll') ? (classId) => openModal(
+    <RegisterStudentForm studentId={id} classId={classId} onDone={() => openModal(<ProfileView id={id} />)} />
+  ) : undefined;
   const attendance = new Map();
   for (const row of db.attendance) {
     if (row.studentId !== id) continue;
@@ -241,16 +280,19 @@ export function ProfileView({ id }) {
         {canPage(user, 'audit') && <LinkBtn sm v="ghost" onClick={closeModal} href={route('audit', { query: s.code, range: 'all' })}>Nhật ký</LinkBtn>}
       </div>
       {tab === 'identity' && <><dl className="mb-4 grid grid-cols-[130px_1fr] gap-1.5 [&_dd]:font-semibold [&_dt]:text-slate-500">
-        <dt>Mã / Trình độ</dt><dd>{s.code} · {s.level}</dd><dt>Ngày sinh</dt><dd>{dmy(s.dob)}</dd><dt>Trạng thái</dt><dd>{s.status}</dd><dt>Liên hệ</dt><dd>{[s.phone, s.email].filter(Boolean).join(' · ') || '—'}</dd><dt>Số dư học phí</dt><dd>{s.sharedAcrossBranches ? 'Do quản lý toàn hệ thống xử lý' : vnd(s.balance)}</dd>
+        <dt>Mã / Trình độ</dt><dd>{s.code} · {s.level}</dd><dt>Ngày sinh</dt><dd>{dmy(s.dob)}</dd><dt>Trạng thái</dt><dd>{s.status}</dd><dt>Liên hệ</dt><dd>{[s.phone, s.email].filter(Boolean).join(' · ') || '—'}</dd><dt>Số dư học phí</dt><dd>{s.sharedAcrossBranches ? 'Kế toán toàn trung tâm xử lý' : vnd(s.balance)}</dd>
         {s.parentName || s.parentPhone ? <><dt>Phụ huynh</dt><dd>{[s.parentName, s.parentPhone].filter(Boolean).join(' · ')}</dd></> : null}
       </dl>
       <H3>Kiểm tra đầu vào {R.can(user, 'student') && !s.sharedAcrossBranches && <Btn sm v="ghost" onClick={() => openModal(<PlacementForm col="students" id={id} onDone={() => openModal(<ProfileView id={id} />)} />)}>{s.placement ? 'Cập nhật' : 'Nhập kết quả'}</Btn>}</H3>
-      {s.placement && <div className="mb-4 text-sm text-slate-600">
-        <p>{dmy(s.placement.day)} · {s.placement.level} · Điểm tổng {s.placement.score ?? '—'}/{s.placement.max}</p>
-        <p>{R.SKILLS.map(([k, l]) => `${l} ${s.placement.skills?.[k] ?? '—'}`).join(' · ')}</p>
-        {s.placement.courseId && <p>Khóa đề xuất {by(db, 'courses', s.placement.courseId).name}</p>}
-        {s.placement.note && <p className="whitespace-pre-wrap">{s.placement.note}</p>}
-      </div>}
+      {s.placement && <>
+        <div className="mb-4 text-sm text-slate-600">
+          <p>{dmy(s.placement.day)} · {s.placement.level} · Điểm tổng {s.placement.score ?? '—'}/{s.placement.max}</p>
+          <p>{R.SKILLS.map(([k, l]) => `${l} ${s.placement.skills?.[k] ?? '—'}`).join(' · ')}</p>
+          {s.placement.courseId && <p>Khóa đề xuất {by(db, 'courses', s.placement.courseId).name}</p>}
+          {s.placement.note && <p className="whitespace-pre-wrap">{s.placement.note}</p>}
+        </div>
+        <PlacementClassSuggestions studentId={id} placement={s.placement} branchId={s.branchId} onSelect={selectPlacementClass} />
+      </>}
       </>}
       {tab === 'study' && <>
       <H3>Các lần đăng ký</H3>
@@ -270,7 +312,7 @@ export function ProfileView({ id }) {
         <tr key={p.id}><td>{p.no}{p.voided && <div><Badge t="Đã hủy" c="red" /></div>}</td><td>{dmy(p.date)}</td>
           <td>{by(db, 'classes', by(db, 'enrollments', p.enrollmentId).classId).code}</td><td>{p.type}</td><td>{vnd(p.amount)}</td>
           <td>{canPage(user, 'payments') && ['Thu', 'Trừ số dư'].includes(p.type) && <Btn sm v="ghost" onClick={() => { if (!printReceipt(db, p)) toast('Hãy cho phép mở cửa sổ in.', 'err'); }}>In phiếu</Btn>}</td></tr>)} />
-      <H3>Sổ số dư <span className="text-sm font-medium">{s.sharedAcrossBranches ? 'Số dư do quản lý toàn hệ thống xử lý' : vnd(s.balance || 0)}</span>{R.can(user, 'pay') && s.balance > 0 && <Btn sm className="ml-2" onClick={() => openModal(<RefundForm studentId={id} />)}>Hoàn tiền</Btn>}</H3>
+      <H3>Sổ số dư <span className="text-sm font-medium">{s.sharedAcrossBranches ? 'Kế toán toàn trung tâm xử lý' : vnd(s.balance || 0)}</span>{R.can(user, 'pay') && s.balance > 0 && <Btn sm className="ml-2" onClick={() => openModal(<RefundForm studentId={id} />)}>Hoàn tiền</Btn>}</H3>
       <Table head={['Ngày', 'Nội dung', 'Ghi chú', 'Biến động', 'Số dư sau']} right={[3, 4]} rows={(db.ledger || []).filter((l) => l.studentId === id).slice().reverse().map((l) => <tr key={l.id}><td>{dmy(l.date)}</td><td>{l.type}</td><td>{l.note}</td><td className={`text-right font-semibold ${l.amount < 0 ? 'text-[#b42c43]' : 'text-[#1d635d]'}`}>{l.amount > 0 ? '+' : ''}{vnd(l.amount)}</td><td className="text-right">{s.sharedAcrossBranches ? '—' : vnd(l.balanceAfter)}</td></tr>)} />
       </>}
       {tab === 'study' && <>
@@ -408,7 +450,7 @@ export function RefundForm({ studentId }) {
 export function ChangePasswordForm() {
   const { db, user } = useStore();
   return (
-    <Form title="Đổi mật khẩu" ok="Đổi mật khẩu" commitOpts={{ selfPassword: true }} onSubmit={(fd) => {
+    <Form title="Đổi mật khẩu" ok="Đổi mật khẩu" onSubmit={(fd) => {
       if (fd.get('next') !== fd.get('again')) throw new RuleError('Mật khẩu nhập lại không khớp.');
       return R.changePassword(db, user, { current: fd.get('current'), next: fd.get('next') });
     }}>

@@ -1,8 +1,8 @@
 import { R, U } from './rules.js';
 /* seed.js – dữ liệu nền + dữ liệu demo (tạo qua đúng các hàm nghiệp vụ trong rules.js) */
-const Seed = {
-  SYS: { id: 'sys', name: 'Hệ thống', role: 'manager' },
+const branchManager = (branchId) => ({ name: 'Quản lý cơ sở', role: 'manager', branchId });
 
+const Seed = {
   terms() {
     const t = new Date(), n = t.getFullYear() * 4 + Math.floor(t.getMonth() / 3);
     return [0, 1].map((k) => {
@@ -45,12 +45,11 @@ const Seed = {
     const levels = ['A1', 'A2', 'B1', 'B2'];
     const students = first.map((f, i) => ({ id: 'hv' + (i + 1), code: 'HV' + String(i + 1).padStart(4, '0'), name: `${last[i % 10]} ${mid[i % 8]} ${f}`, dob: `${1995 + (i % 10)}-0${(i % 9) + 1}-1${i % 9}`, phone: '0912' + String(300100 + i * 37), email: `hocvien${i + 1}@mail.com`, level: levels[i % 4], balance: 0, status: 'Hoạt động' }));
     const users = [
-      { id: 'u1', username: 'quanlydaotao', password: '123456', name: 'Đỗ Hoài Nam', role: 'manager', title: 'Quản lý đào tạo' },
+      { id: 'u6', username: 'chutrungtam', password: '123456', name: 'Nguyễn Minh Tuấn', role: 'owner', title: 'Chủ trung tâm' },
       { id: 'u2', username: 'ghidanh', password: '123456', name: 'Lê Thảo Vy', role: 'enroll', title: 'Nhân viên ghi danh' },
       { id: 'u3', username: 'ketoan', password: '123456', name: 'Phan Kim Ngân', role: 'accountant', title: 'Kế toán' },
       { id: 'u4', username: 'gv1', password: '123456', name: teachers[0].name, role: 'teacher', title: 'Giáo viên', teacherId: 'gv1' },
       { id: 'u5', username: 'gv2', password: '123456', name: teachers[1].name, role: 'teacher', title: 'Giáo viên', teacherId: 'gv2' },
-      { id: 'u6', username: 'chutrungtam', password: '123456', name: 'Nguyễn Minh Tuấn', role: 'owner', title: 'Chủ trung tâm' },
     ];
     return { meta: { receiptSeq: 0, version: 1 }, users, branches, rooms, courses, terms: Seed.terms(), teachers, students,
       classes: [], sessions: [], enrollments: [], payments: [], attendance: [], requests: [], reservations: [], leads: [], ledger: [], audit: [] };
@@ -58,13 +57,14 @@ const Seed = {
 
   /* Tạo lớp hoàn chỉnh: tạo → xếp lịch → mở đăng ký */
   klass(db, o) {
-    const c = R.createClass(db, Seed.SYS, { courseId: o.course, branchId: o.branch, termId: o.term });
-    if (o.sched) { R.setSchedule(db, Seed.SYS, c.id, o.sched); R.openRegistration(db, Seed.SYS, c.id); }
+    const manager = branchManager(o.branch);
+    const c = R.createClass(db, manager, { courseId: o.course, branchId: o.branch, termId: o.term });
+    if (o.sched) { R.setSchedule(db, manager, c.id, o.sched); R.openRegistration(db, manager, c.id); }
     return c;
   },
 
   build() {
-    const db = Seed.minimal(), S = Seed.SYS, [t0, t1] = [db.terms[0], db.terms[1]], today = U.today();
+    const db = Seed.minimal(), [owner, enroll, accountant] = db.users, [t0, t1] = db.terms, today = U.today();
     R.migrate(db);
     let start0 = U.monday(U.addDays(today, -21)); if (start0 < t0.start) start0 = t0.start;
     const sched = (wd, st, en, room, teacher, startDate, assistantId = '') => ({ weekdays: wd, start: st, end: en, roomId: room, teacherId: teacher, startDate, ...(assistantId ? { assistantId } : {}) });
@@ -81,7 +81,7 @@ const Seed = {
       ['gv5', 'hour', 500000],    // 500k/giờ -> buổi 1,5h = 750k
       ['gv6', 'session', 500000], // 500k/ca
     ];
-    for (const [id, unit, rate] of teacherRates) R.saveStaffTerms(db, S, 'teachers', id, { availability: [], unit, rate });
+    for (const [id, unit, rate] of teacherRates) R.saveStaffTerms(db, owner, 'teachers', id, { availability: [], unit, rate });
 
     // Danh sách trợ giảng & mức thù lao (150.000 – 200.000 đ/buổi 1,5h)
     [
@@ -89,9 +89,9 @@ const Seed = {
       ['Lê Quốc Bảo', '0902000020', 'tg2@abc.edu.vn', 'hour', 100000],
       ['Nguyễn Thảo Linh', '0902000030', 'tg3@abc.edu.vn', 'session', 150000],
     ].forEach(([name, phone, email, unit, rate]) => {
-      R.saveMaster(db, S, 'assistants', null, { name, phone, email, status: 'Đang dạy' });
+      R.saveMaster(db, owner, 'assistants', null, { name, phone, email, status: 'Đang dạy' });
       const tg = db.assistants.at(-1);
-      R.saveStaffTerms(db, S, 'assistants', tg.id, { availability: [], unit, rate });
+      R.saveStaffTerms(db, owner, 'assistants', tg.id, { availability: [], unit, rate });
     });
     const [tg1, tg2, tg3] = db.assistants;
 
@@ -111,10 +111,10 @@ const Seed = {
     // 1) A1 – Cầu Giấy: đủ sĩ số, đang học (có trợ giảng, điểm BTVN, chấm công & thù lao)
     const c1 = Seed.klass(db, { course: 'co2', branch: 'br1', term: t0.id, sched: sched([2, 4], '18:00', '19:30', 'br1r1', 'gv1', start0, tg1.id) });
     for (let i = 0; i < 11; i++) {
-      const e = R.enroll(db, S, 'hv' + (i + 1), c1.id), pct = i < 9 ? 1 : i === 9 ? 0.5 : 0;
-      if (pct) R.addPayment(db, { ...S, role: 'accountant' }, e.id, { amount: e.fee * pct, method: i % 2 ? 'Chuyển khoản' : 'Tiền mặt' });
+      const e = R.enroll(db, enroll, 'hv' + (i + 1), c1.id), pct = i < 9 ? 1 : i === 9 ? 0.5 : 0;
+      if (pct) R.addPayment(db, accountant, e.id, { amount: e.fee * pct, method: i % 2 ? 'Chuyển khoản' : 'Tiền mặt' });
     }
-    R.confirmOpen(db, S, c1.id);
+    R.confirmOpen(db, branchManager(c1.branchId), c1.id);
     const c1Past = R.sessions(db, c1.id).filter((s) => s.date < today);
     const c1Conf = R.confirmed(db, c1.id);
     c1Past.forEach((s, k) => {
@@ -129,8 +129,7 @@ const Seed = {
       });
     });
     // Xác nhận chấm công các buổi trước buổi gần nhất (giữ 1 buổi chờ duyệt để minh họa trang Chấm công)
-    if (c1Past.length > 1) R.confirmSessions(db, S, c1Past.slice(0, -1).map((s) => s.id), 'Đã xác nhận');
-    else if (c1Past.length === 1) R.confirmSessions(db, S, [c1Past[0].id], 'Đã xác nhận');
+    if (c1Past.length) R.confirmSessions(db, branchManager(c1.branchId), c1Past.slice(0, Math.max(1, c1Past.length - 1)).map((s) => s.id), 'Đã xác nhận');
 
     // Điểm đầu vào mẫu + nhận xét giáo viên cho lớp c1
     c1Conf.forEach((e, i) => {
@@ -149,18 +148,21 @@ const Seed = {
     back(c1);
     // Kế hoạch chia 2 đợt cho học viên còn nợ 50% (hv10) ở lớp c1
     const eDebt = db.enrollments.find((e) => e.classId === c1.id && e.studentId === 'hv10');
-    if (eDebt) R.setPlan(db, { ...S, role: 'accountant' }, eDebt.id, [{ due: U.addDays(today, -10), amount: eDebt.fee / 2 }, { due: U.addDays(today, 2), amount: eDebt.fee / 2 }]);
+    if (eDebt) R.setPlan(db, accountant, eDebt.id, [{ due: U.addDays(today, -10), amount: eDebt.fee / 2 }, { due: U.addDays(today, 2), amount: eDebt.fee / 2 }]);
 
     // 2) A2 – Hà Đông: chưa đủ sĩ số tối thiểu (để minh họa luật mở lớp)
     const c2 = Seed.klass(db, { course: 'co3', branch: 'br2', term: t0.id, sched: sched([1, 3], '18:30', '20:00', 'br2r1', 'gv4', start0, tg3.id) });
-    for (let i = 11; i < 17; i++) { const e = R.enroll(db, S, 'hv' + (i + 1), c2.id); R.addPayment(db, S, e.id, { amount: e.fee, method: 'Chuyển khoản' }); }
+    for (let i = 11; i < 17; i++) { const e = R.enroll(db, enroll, 'hv' + (i + 1), c2.id); R.addPayment(db, accountant, e.id, { amount: e.fee, method: 'Chuyển khoản' }); }
     back(c2);
 
-    // 3) IELTS – Cầu Giấy: đang học (cuối tuần, giáo viên IELTS & trợ giảng)
+    // 3) IELTS – Cầu Giấy: đang học (cuối tuần, giáo viên IELTS & trợ giảng — dùng học viên riêng cơ sở Cầu Giấy, không lẫn với Hà Đông)
     const c3 = Seed.klass(db, { course: 'co6', branch: 'br1', term: t0.id, sched: sched([6], '08:00', '11:00', 'br1r2', 'gv2', start0, tg2.id) });
-    for (let i = 0; i < 10; i++) { const e = R.enroll(db, S, 'hv' + (i + 11), c3.id); R.addPayment(db, S, e.id, { amount: e.fee, method: 'Chuyển khoản' }); }
+    ['hv5', 'hv6', 'hv7', 'hv8', 'hv9', 'hv10', 'hv11', 'hv18', 'hv19', 'hv20'].forEach((sid) => {
+      const e = R.enroll(db, enroll, sid, c3.id);
+      R.addPayment(db, accountant, e.id, { amount: e.fee, method: 'Chuyển khoản' });
+    });
     back(c3);
-    R.confirmOpen(db, S, c3.id);
+    R.confirmOpen(db, branchManager(c3.branchId), c3.id);
     const c3Past = R.sessions(db, c3.id).filter((s) => s.date < today);
     const c3Conf = R.confirmed(db, c3.id);
     c3Past.forEach((s, k) => {
@@ -173,7 +175,7 @@ const Seed = {
         db.attendance.push({ id: U.id('at'), sessionId: s.id, enrollmentId: e.id, studentId: e.studentId, status, ...(hw !== undefined ? { hw } : {}) });
       });
     });
-    if (c3Past.length) R.confirmSessions(db, S, c3Past.map((s) => s.id), 'Đã xác nhận');
+    if (c3Past.length) R.confirmSessions(db, branchManager(c3.branchId), c3Past.map((s) => s.id), 'Đã xác nhận');
     c3Conf.forEach((e, i) => {
       e.entryScore = 4 + (i % 3) * 0.5;
       e.entrySkills = { listening: 4.5 + (i % 3) * 0.5, speaking: 4 + (i % 3) * 0.5, reading: 4.5 + (i % 2) * 0.5, writing: 4 + (i % 2) * 0.5 };
@@ -182,14 +184,14 @@ const Seed = {
     // 4) Lớp ở đợt kế tiếp (mở đăng ký) + 1 lớp nháp
     // Lớp đợt sau dùng phòng/giáo viên khác lớp đợt này: lớp đợt này có thể kéo dài sang quý kế tiếp tùy ngày hiện tại
     const c4 = Seed.klass(db, { course: 'co2', branch: 'br1', term: t1.id, sched: sched([2, 4], '18:00', '19:30', 'br1r3', 'gv3', U.monday(t1.start) < t1.start ? t1.start : U.monday(t1.start)) });
-    ['hv18', 'hv19'].forEach((id) => R.enroll(db, S, id, c4.id));
+    ['hv18', 'hv19'].forEach((id) => R.enroll(db, enroll, id, c4.id));
     Seed.klass(db, { course: 'co4', branch: 'br3', term: t1.id, sched: sched([2, 4], '19:00', '20:30', 'br3r1', 'gv6', t1.start) });
     Seed.klass(db, { course: 'co1', branch: 'br4', term: t1.id });
 
     // 5) Yêu cầu chờ duyệt (bỏ qua nếu ngày hiện tại khiến yêu cầu không còn hợp lệ)
     const en = (sid, cid) => db.enrollments.find((e) => e.studentId === sid && e.classId === cid);
-    try { R.createRequest(db, { ...S, role: 'enroll', name: 'Lê Thảo Vy' }, 'transfer', { enrollmentId: en('hv3', c1.id).id, toClassId: c4.id }, 'Học viên đi công tác trong đợt này, xin chuyển sang đợt sau.'); } catch (e) { /* bỏ qua */ }
-    try { R.createRequest(db, { ...S, role: 'enroll', name: 'Lê Thảo Vy' }, 'reserve', { enrollmentId: en('hv4', c1.id).id }, 'Học viên ốm, bác sĩ yêu cầu nghỉ dài ngày.'); } catch (e) { /* bỏ qua */ }
+    try { R.createRequest(db, enroll, 'transfer', { enrollmentId: en('hv3', c1.id).id, toClassId: c4.id }, 'Học viên đi công tác trong đợt này, xin chuyển sang đợt sau.'); } catch (e) { /* bỏ qua */ }
+    try { R.createRequest(db, enroll, 'reserve', { enrollmentId: en('hv4', c1.id).id }, 'Học viên ốm, bác sĩ yêu cầu nghỉ dài ngày.'); } catch (e) { /* bỏ qua */ }
 
     // 6) Khoản chi vận hành mẫu trong tháng hiện tại (cho báo cáo Thu chi & Lãi/Lỗ)
     const mStart = today.slice(0, 7) + '-01';
@@ -199,7 +201,7 @@ const Seed = {
       [today, 'Điện, nước, internet', 3200000, 'br1', 'Chi phí điện, nước và internet tháng này'],
       [today, 'Marketing, quảng cáo', 6500000, '', 'Chạy quảng cáo tuyển sinh khóa mới'],
       [today, 'Tài liệu, giáo trình', 2800000, 'br1', 'In giáo trình Giao tiếp A1 & IELTS'],
-    ].forEach(([date, category, amount, branchId, note]) => R.addExpense(db, { ...S, role: 'accountant', name: 'Phan Kim Ngân' }, { date, category, amount, branchId, note }));
+    ].forEach(([date, category, amount, branchId, note]) => R.addExpense(db, accountant, { date, category, amount, branchId, note }));
 
     // 7) Khách tư vấn mẫu (đủ cơ sở, nguồn, nhu cầu cho báo cáo phễu tuyển sinh)
     db.leads.push(

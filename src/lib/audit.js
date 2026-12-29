@@ -1,4 +1,4 @@
-import { branchOfManager, canPage } from './access.js';
+import { branchOfUser, canPage } from './access.js';
 
 export const AUDIT_COLUMNS = {
   users: 'Tài khoản', branches: 'Chi nhánh', rooms: 'Phòng', courses: 'Khóa học', terms: 'Đợt',
@@ -187,7 +187,7 @@ export function normalizeAudit(entry) {
 }
 
 export function restrictAuditDetails(details, user) {
-  if (!branchOfManager(user)) return details;
+  if (!branchOfUser(user)) return details;
   return details.map((detail) => {
     const hidden = detail.col === 'students' ? ['balance'] : detail.col === 'ledger' ? ['balanceAfter', 'allocations'] : [];
     if (!detail.fields || !hidden.some((field) => Object.hasOwn(detail.fields, field))) return detail;
@@ -238,7 +238,7 @@ export const auditOrder = (a, b) => (a.at > b.at ? -1 : a.at < b.at ? 1 : a.id >
 
 export function auditCriteria(user, filters, cutoff) {
   if (!canPage(user, 'audit')) return null;
-  const ownBranch = branchOfManager(user);
+  const ownBranch = branchOfUser(user);
   if (ownBranch && filters.branch && filters.branch !== ownBranch) return null;
   const from = midnight(filters.from), to = midnight(filters.to, 1);
   const start = [from, cutoff].sort().at(-1);

@@ -8,12 +8,12 @@ import { Icon } from '../icons.jsx';
 import { Head } from './pages.jsx';
 import { SITE } from '../site.config.js';
 import { FinanceTrendChart, DonutChart } from '../charts.jsx';
-import { branchOfManager } from '../lib/access.js';
+import { branchOfUser } from '../lib/access.js';
 
 /* ---------------- Thu chi & lãi lỗ ---------------- */
 function ExpenseForm() {
   const { db, user } = useStore();
-  const scope = branchOfManager(user);
+  const scope = branchOfUser(user);
   return (
     <Form title="Ghi khoản chi" ok="Ghi khoản chi" onSubmit={(fd) => R.addExpense(db, user, Object.fromEntries(fd))}>
       <Row2>
@@ -57,7 +57,7 @@ export function Finance({ id }) {
         {[['month', 'Tháng này'], ['last', 'Tháng trước'], ['quarter', 'Quý này'], ['year', 'Năm nay']].map(([k, l]) => <Btn key={k} sm v="ghost" onClick={() => preset(k)}>{l}</Btn>)}
         <label className="flex items-center gap-1.5 text-sm text-[#475569]">Từ <In type="date" className="w-auto" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} /></label>
         <label className="flex items-center gap-1.5 text-sm text-[#475569]">đến <In type="date" className="w-auto" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} /></label>
-        {!branchOfManager(user) && <Filter value={branchId} onChange={(e) => setBranchId(e.target.value)} ph="Toàn trung tâm" options={db.branches.map((b) => [b.id, b.name])} />}
+        {!branchOfUser(user) && <Filter value={branchId} onChange={(e) => setBranchId(e.target.value)} ph="Toàn trung tâm" options={db.branches.map((b) => [b.id, b.name])} />}
       </div>
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi label="Tiền thu học phí" v={vnd(r.revenue)} sub="Phiếu thu chưa hủy (không gồm trừ số dư)" />
@@ -144,7 +144,7 @@ export function Remind() {
   const [type, setType] = useState(''), [showDone, setShowDone] = useState(false), [review, setReview] = useState(false);
   if (!R.can(user, 'remind')) return <Note>Không có quyền truy cập.</Note>;
   const hotline = SITE.hotline || db.branches[0]?.phone || '';
-  const all = R.reminders(db, { center: SITE.fullName, hotline });
+  const all = R.reminders(db, { center: SITE.fullName, hotline }).filter((item) => R.canRemind(user, item.type));
   const pending = R.pendingExitRequests(db);
   const needsReview = (x) => ['fee', 'start'].includes(x.type) && pending.get(x.e.id)?.type === 'cancel';
   const list = all.filter((x) => (!type || x.type === type) && (showDone || !x.done) && needsReview(x) === review);
@@ -167,10 +167,10 @@ export function Remind() {
   const count = (t) => all.filter((x) => (!t || x.type === t) && !x.done && needsReview(x) === review).length;
   return (
     <>
-      <Head title="Nhắc phụ huynh & học viên" />
+      <Head title={user.role === 'accountant' ? 'Nhắc học phí' : 'Nhắc phụ huynh & học viên'} />
       <Note>Mở Zalo hoặc SMS để gửi tin nhắn. Sau khi gửi xong, bấm <b>Đánh dấu đã gửi</b>. Nếu hồ sơ chưa có số phụ huynh, hệ thống dùng số học viên.</Note>
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        {[['', `Tất cả (${count('')})`], ...Object.entries(TYPES).map(([k, [l]]) => [k, `${l} (${count(k)})`])].map(([k, l]) => <Btn key={k || 'all'} sm v={type === k ? undefined : 'ghost'} onClick={() => setType(k)}>{l}</Btn>)}
+        {[['', `Tất cả (${count('')})`], ...Object.entries(TYPES).filter(([k]) => R.canRemind(user, k)).map(([k, [l]]) => [k, `${l} (${count(k)})`])].map(([k, l]) => <Btn key={k || 'all'} sm v={type === k ? undefined : 'ghost'} onClick={() => setType(k)}>{l}</Btn>)}
         <Btn sm v={review ? 'warn' : 'ghost'} aria-pressed={review} onClick={() => { setReview(!review); setType(''); }}>Chờ duyệt hủy ({all.filter((x) => needsReview(x) && !x.done).length})</Btn>
         <label className="ml-auto flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> Hiện cả tin đã nhắc</label>
       </div>

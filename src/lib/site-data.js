@@ -3,11 +3,11 @@
  * đọc tệp public/site-data.json do Quản lý xuất từ trang Danh mục → "Xuất dữ liệu website".
  * Chỉ chứa thông tin được phép công khai: không có học viên, điện thoại giáo viên, học phí đã thu... */
 import { R, CFG } from './rules.js';
+import { enrollmentSeats } from './enrollment-tools.js';
 
 export const NEEDS = [['trial', 'Học thử miễn phí'], ['test', 'Kiểm tra trình độ miễn phí'], ['advise', 'Tư vấn lộ trình học']];
 
 export function publicData(db) {
-  const live = (cid) => db.enrollments.filter((e) => e.classId === cid && R.LIVE.includes(e.status)).length;
   const teachers = db.teachers.filter((t) => t.status === 'Đang dạy');
   return {
     version: 1,
@@ -17,7 +17,7 @@ export function publicData(db) {
     teachers: teachers.map(({ id, name, specialty, photo, degree, ielts, bio }) => ({ id, name, specialty: specialty || '', photo: photo || '', degree: degree || '', ielts: ielts || '', bio: bio || '' })),
     classes: db.classes.filter((c) => c.status === 'Mở đăng ký').map((c) => ({
       id: c.id, code: c.code, courseId: c.courseId, branchId: c.branchId, teacherId: c.teacherId || '', startDate: c.startDate || '', endDate: c.endDate || '',
-      maxStudents: R.classMax(c), schedule: R.scheduleText(c), seats: Math.max(0, R.classMax(c) - live(c.id)),
+      maxStudents: R.classMax(c), schedule: R.scheduleText(c), seats: enrollmentSeats(db, c),
     })),
     stats: {
       branches: db.branches.length,

@@ -1,4 +1,4 @@
-import { branchOfManager, leadBranch } from './access.js';
+import { branchOfUser, leadBranch } from './access.js';
 import { restrictAuditDetails } from './audit.js';
 import { R, U, RuleError, fail } from './rules.js';
 import { balanceHistory, refundLedger } from './balance.js';
@@ -36,7 +36,7 @@ const maxStudentSeq = (db) => (db.students || []).reduce((m, s) => {
 }, Math.max((db.students || []).length, db.meta?.studentSeq || 0));
 
 export function branchView(db, user) {
-  const branch = branchOfManager(user);
+  const branch = branchOfUser(user);
   const { sessions, classBranch, sessionBranch, enrollmentBranch, studentBranches, requestBranches } = relations(db);
   const shared = (id) => (studentBranches.get(id)?.size || 0) > 1;
   const refunds = lookup(refundLedger(db, branch));
@@ -49,10 +49,13 @@ export function branchView(db, user) {
       externalMakeupSeats[id] = (externalMakeupSeats[id] || 0) + 1;
     }
   }
+  const leads = db.leads.filter((x) => leadBranch(db, x) === branch);
+  const assignedStaff = new Set(leads.flatMap((x) => [x.ownerId, ...(x.appointments || []).map((a) => a.ownerId)]));
   const view = {
     meta: { ...db.meta, receiptSeq: R.receiptSequence(db), studentSeq: maxStudentSeq(db) },
     users: db.users.filter((x) => x.id === user.id),
-    leadStaff: db.users.filter((x) => !x.pendingSetup && R.can(x, 'lead') && (!branchOfManager(x) || branchOfManager(x) === branch))
+    leadStaff: db.users.filter((x) => assignedStaff.has(x.id)
+      || (!x.pendingSetup && R.can(x, 'lead') && (!branchOfUser(x) || branchOfUser(x) === branch)))
       .map(({ id, name, role, title, branchId }) => ({ id, name, role, title, branchId })),
     branches: db.branches.filter((x) => x.id === branch),
     rooms: db.rooms.filter((x) => x.branchId === branch),
@@ -71,7 +74,7 @@ export function branchView(db, user) {
     requests: db.requests.filter((x) => requestBranches(x).every((b) => b === branch)
       || (x.type === 'makeup' && x.status === 'Đã duyệt' && x.data.done && enrollmentBranch(x.data.enrollmentId) === branch)),
     reservations: db.reservations.filter((x) => enrollmentBranch(x.enrollmentId) === branch),
-    leads: db.leads.filter((x) => leadBranch(db, x) === branch),
+    leads,
     expenses: (db.expenses || []).filter((x) => x.branchId === branch),
     ledger: (db.ledger || []).flatMap((x) => {
       if (x.type === 'Hoàn tiền') return refunds.has(x.id) ? [refunds.get(x.id)] : [];
@@ -93,7 +96,7 @@ function prepareRow(db, col, row, previous, branch) {
   const result = structuredClone(row);
   if (col === 'leads') {
     const own = leadBranch(db, result);
-    if ((own && own !== branch) || (!own && result.branch)) fail('Khách tư vấn thuộc cơ sở khác hoặc tên cơ sở không khớp. Hãy nhờ quản lý toàn hệ thống kiểm tra.');
+    if ((own && own !== branch) || (!own && result.branch)) fail('Khách tư vấn thuộc cơ sở khác hoặc tên cơ sở không khớp. Hãy nhờ ghi danh toàn trung tâm kiểm tra.');
     result.branchId = branch;
     result.branch = db.branches.find((b) => b.id === branch).name;
   } else if (col === 'expenses' || col === 'ledger' || (col === 'students' && !previous)) {
@@ -104,9 +107,9 @@ function prepareRow(db, col, row, previous, branch) {
 }
 
 export function mergeBranchView(db, view, user) {
-  const branch = branchOfManager(user), base = branchView(db, user);
+  const branch = branchOfUser(user), base = branchView(db, user);
   if (!branch || base.branches.length !== 1) fail('Tài khoản chưa được gắn với cơ sở hợp lệ.');
-  if (catalog.some((col) => !equal(view[col], base[col]))) fail('Danh mục dùng chung do quản lý toàn hệ thống cập nhật.');
+  if (catalog.some((col) => !equal(view[col], base[col]))) fail('Danh mục dùng chung do Chủ trung tâm cập nhật.');
 
   const next = structuredClone(db);
   const own = base.users[0], updated = view.users[0];
@@ -130,7 +133,7 @@ export function mergeBranchView(db, view, user) {
     for (const id of before.keys()) if (!after.has(id)) changed.set(id, null);
     if (col === 'ledger' && [...changed.keys()].some((id) => before.get(id)?.type === 'Hoàn tiền')) fail('Khoản hoàn tiền đã ghi sổ cần được giữ trong lịch sử.');
     if (col === 'requests' && [...changed.keys()].some((id) => before.has(id) && requestBranches(before.get(id)).some((b) => b !== branch))) {
-      fail('Lịch sử học bù đã điểm danh ở cơ sở khác. Vui lòng nhờ quản lý toàn hệ thống chỉnh sửa.');
+      fail('Buổi học bù đã được điểm danh ở cơ sở khác. Liên hệ cơ sở tổ chức buổi học bù để đối chiếu.');
     }
     befores.set(col, before);
     if (changed.size) changes.set(col, changed);
@@ -160,7 +163,7 @@ export function mergeBranchView(db, view, user) {
       const validCredits = relatedLedger.length > 0 && relatedLedger.every(([id, row]) => !beforeLedger.has(id) && row && row.amount > 0 && row.ref && enrollmentBranchOf(row.ref) === branch);
       const ledgerSum = relatedLedger.reduce((t, [, row]) => t + (row?.amount || 0), 0);
       if (!realStudent || !profileUnchanged || !(delta > 0) || !validCredits || ledgerSum !== delta) {
-        fail('Học viên học ở nhiều cơ sở. Vui lòng nhờ quản lý toàn hệ thống cập nhật hồ sơ hoặc xử lý số dư.');
+        fail('Học viên học ở nhiều cơ sở. Ghi danh toàn trung tâm cập nhật hồ sơ và kế toán toàn trung tâm xử lý số dư.');
       }
       let running = realStudent.balance || 0;
       for (const [, row] of relatedLedger) {
@@ -272,7 +275,7 @@ function checkBranchConflicts(before, next, changes) {
     }
     const phone = normalizedPhone(st.phone), name = normalizedName(st.name);
     if (phone && name && next.students.some((x) => x.id !== id && normalizedPhone(x.phone) === phone && normalizedName(x.name) === name)) {
-      fail('Học viên cùng họ tên và số điện thoại đã có hồ sơ ở cơ sở khác. Vui lòng nhờ quản lý toàn hệ thống liên kết hồ sơ.');
+      fail('Học viên cùng họ tên và số điện thoại đã có hồ sơ ở cơ sở khác. Vui lòng nhờ ghi danh toàn trung tâm liên kết hồ sơ.');
     }
   }
   const { requestBranches } = relations(before);
@@ -285,7 +288,7 @@ function checkBranchConflicts(before, next, changes) {
   for (const r of before.requests) {
     if (!['Chờ duyệt', 'Đã duyệt'].includes(r.status) || new Set(requestBranches(r)).size < 2) continue;
     if (r.type === 'makeup' && (attTouched(r.data.missedSessionId, r.data.enrollmentId) || attTouched(r.data.targetSessionId, r.data.enrollmentId))) {
-      fail('Có yêu cầu học bù hoặc chuyển lớp giữa các cơ sở. Vui lòng nhờ quản lý toàn hệ thống xử lý.');
+      fail('Có yêu cầu học bù hoặc chuyển lớp giữa các cơ sở. Vui lòng liên hệ Chủ trung tâm để kiểm tra đơn.');
     }
     if (r.status === 'Đã duyệt' && (r.type !== 'makeup' || r.data.done || oldSessions.get(r.data.targetSessionId)?.held)) continue;
     const e = enrollments.get(r.data.enrollmentId), former = oldEnrollments.get(r.data.enrollmentId);
@@ -294,7 +297,7 @@ function checkBranchConflicts(before, next, changes) {
     const classChanged = (id) => id && changes.get('classes')?.has(id);
     if ((enrollments.has(r.data.enrollmentId) && e?.status !== former?.status) || markInTarget || scheduled(target) || scheduled(missed)
       || (r.status === 'Chờ duyệt' && (classChanged(r.data.toClassId) || classChanged(former?.classId)))) {
-      fail('Có yêu cầu học bù hoặc chuyển lớp giữa các cơ sở. Vui lòng nhờ quản lý toàn hệ thống xử lý.');
+      fail('Có yêu cầu học bù hoặc chuyển lớp giữa các cơ sở. Vui lòng liên hệ Chủ trung tâm để kiểm tra đơn.');
     }
   }
 }

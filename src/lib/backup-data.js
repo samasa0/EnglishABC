@@ -1,4 +1,4 @@
-import { isSystemManager } from './access.js';
+import { isOwner, isLegacyManager } from './access.js';
 import { R, U } from './rules.js';
 
 const tables = ['users', 'branches', 'rooms', 'courses', 'terms', 'teachers', 'students', 'classes', 'sessions', 'enrollments', 'payments', 'attendance', 'requests', 'reservations', 'leads'];
@@ -40,7 +40,7 @@ export function validateBackup(db) {
     optional('branches', u.branchId, 'Tài khoản');
     optional('teachers', u.teacherId, 'Tài khoản');
   }
-  check(db.users.some((u) => isSystemManager(u) && !u.pendingSetup), 'quyền quản lý toàn hệ thống');
+  check(db.users.some((u) => (isOwner(u) || isLegacyManager(u)) && !u.pendingSetup), 'tài khoản Chủ trung tâm');
   for (const room of db.rooms) {
     find('branches', room.branchId, 'Phòng học');
     check(Number.isInteger(room.capacity) && room.capacity > 0, 'sức chứa phòng');

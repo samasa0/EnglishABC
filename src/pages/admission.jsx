@@ -4,21 +4,25 @@ import { R, U } from '../lib/rules.js';
 import { by, dmy, readTableFile } from '../lib/util.js';
 import { parseLeadRows } from '../lib/leads-import.js';
 import { Area, Badge, Btn, Fld, Filter, Form, H3, In, LinkBtn, Note, Row2, Sel, Table } from '../ui.jsx';
-import { PlacementForm, RegisterStudentForm } from '../forms.jsx';
+import { PlacementClassSuggestions, PlacementForm, RegisterStudentForm } from '../forms.jsx';
 import { Head } from './pages.jsx';
-import { branchOfManager, leadBranch } from '../lib/access.js';
+import { branchOfUser, leadBranch } from '../lib/access.js';
 
 const options = (values) => values.map((x) => [x, x]);
 const staffOptions = (db, branchId) => R.leadStaff(db, branchId).map((u) => [u.id, u.name]);
-const ownerName = (db, id) => (R.leadStaff(db).find((u) => u.id === id) || by(db, 'users', id)).name || '';
+const ownerName = (db, id) => (db.leadStaff || db.users).find((u) => u.id === id)?.name || '';
 const appointmentTime = (a) => `${dmy(a.date)} · ${a.start}–${a.end}`;
 
 function LeadForm({ id, onDone }) {
   const { db, user } = useStore(), lead = by(db, 'leads', id);
-  const scope = branchOfManager(user);
+  const scope = branchOfUser(user);
   const [branchId, setBranchId] = useState(scope || leadBranch(db, lead));
   const match = (items, key) => lead[key + 'Id'] || items.find((x) => x.name === lead[key])?.id || '';
   const needs = [...new Set([...R.LEAD_NEEDS, lead.need].filter(Boolean))];
+  const staff = staffOptions(db, branchId);
+  if (lead.ownerId && branchId === leadBranch(db, lead) && !staff.some(([id]) => id === lead.ownerId)) {
+    staff.push([lead.ownerId, ownerName(db, lead.ownerId) || 'Người phụ trách hiện tại']);
+  }
   return (
     <Form title={id ? `Sửa thông tin · ${lead.name}` : 'Thêm khách tư vấn'} onDone={onDone} onSubmit={(fd) => {
       const raw = Object.fromEntries(fd);
@@ -35,7 +39,7 @@ function LeadForm({ id, onDone }) {
         <Fld label="Khóa quan tâm"><Sel name="courseId" ph={lead.course && !match(db.courses, 'course') ? lead.course : 'Chưa chọn'} defaultValue={match(db.courses, 'course')} options={db.courses.map((c) => [c.id, c.name])} /></Fld>
         <Fld label="Chi nhánh"><Sel name="branchId" ph={scope ? undefined : lead.branch && !match(db.branches, 'branch') ? lead.branch : 'Chưa chọn'} value={branchId} onChange={(e) => setBranchId(e.target.value)} options={db.branches.map((b) => [b.id, b.name])} /></Fld>
       </Row2>
-      <Fld label="Người phụ trách"><Sel key={branchId} name="ownerId" ph="Chưa phân công" defaultValue={lead.ownerId || (!id ? user.id : '')} options={staffOptions(db, branchId)} /></Fld>
+      <Fld label="Người phụ trách"><Sel key={branchId} name="ownerId" ph="Chưa phân công" defaultValue={lead.ownerId || (!id ? user.id : '')} options={staff} /></Fld>
       <Fld label="Ghi chú"><Area name="note" maxLength={500} defaultValue={lead.note} /></Fld>
     </Form>
   );
@@ -114,6 +118,12 @@ function LeadDetails({ id }) {
   const back = () => openModal(<LeadDetails id={id} />);
   const appointments = (lead.appointments || []).slice().sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
   const p = lead.placement;
+  const needsClass = !['Đã ghi danh', 'Chờ đóng phí'].includes(status);
+  const register = (classId) => openModal(<RegisterStudentForm studentId={lead.studentId} leadId={id} classId={classId} onDone={back} />);
+  const selectClass = (classId) => {
+    if (lead.studentId) register(classId);
+    else openModal(<ConvertLead lead={lead} onDone={() => register(classId)} />);
+  };
   return (
     <Form lg title={lead.name}>
       <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -127,13 +137,15 @@ function LeadDetails({ id }) {
         <Btn sm v="ghost" onClick={() => openModal(<AppointmentForm lead={lead} onDone={back} />)}>Đặt lịch hẹn</Btn>
         <Btn sm v="ghost" onClick={() => openModal(<PlacementForm col="leads" id={id} onDone={back} />)}>{p ? 'Sửa điểm đầu vào' : 'Nhập điểm đầu vào'}</Btn>
         {!lead.studentId && status !== 'Đã ghi danh' && <Btn sm onClick={() => openModal(<ConvertLead lead={lead} onDone={back} />)}>Tạo hoặc liên kết hồ sơ</Btn>}
-        {lead.studentId && status === 'Đã tạo hồ sơ' && <Btn sm onClick={() => openModal(<RegisterStudentForm studentId={lead.studentId} leadId={id} onDone={back} />)}>Đăng ký lớp</Btn>}
+        {lead.studentId && status === 'Đã tạo hồ sơ' && <Btn sm onClick={() => register()}>Đăng ký lớp</Btn>}
         {status === 'Chờ đóng phí' && <LinkBtn sm href="#/app/enrollments" onClick={closeModal}>Xem đăng ký chờ thu phí</LinkBtn>}
       </div>}
       {p && <>
         <H3>Kết quả kiểm tra đầu vào</H3>
         <p className="text-sm text-slate-600">{dmy(p.day)} · {p.level} · Tổng {p.score ?? '—'}/{p.max} · {R.SKILLS.map(([k, l]) => `${l} ${p.skills[k] ?? '—'}`).join(' · ')}</p>
         {(p.courseId || p.note) && <p className="mb-4 text-sm text-slate-600">{[by(db, 'courses', p.courseId).name, p.note].filter(Boolean).join(' · ')}</p>}
+        {needsClass && <PlacementClassSuggestions studentId={lead.studentId} placement={p} branchId={leadBranch(db, lead)}
+          onSelect={R.can(user, 'enroll') ? selectClass : undefined} />}
       </>}
       <H3>Lịch hẹn</H3>
       <Table head={['Thời gian', 'Nội dung', 'Phụ trách', 'Kết quả', '']} rows={appointments.map((a) => <tr key={a.id}>
@@ -166,7 +178,7 @@ export function Leads({ id }) {
     .sort((x, y) => (x.a.date + x.a.start).localeCompare(y.a.date + y.a.start));
   const importFile = async (file) => {
     try {
-      const { add, dup, errors } = parseLeadRows(await readTableFile(file), db, branchOfManager(user));
+      const { add, dup, errors } = parseLeadRows(await readTableFile(file), db, branchOfUser(user));
       if (add.length && !act(() => R.importLeads(db, user, add))) return;
       if (dup || errors.length || !add.length) toast(`Nhập ${add.length} khách · ${dup} dòng trùng · ${errors.length} dòng lỗi. ${errors.slice(0, 2).join(' ')}`, add.length || !errors.length ? 'ok' : 'err');
     } catch (e) { toast(e.message || String(e), 'err'); }

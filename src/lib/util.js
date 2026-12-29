@@ -3,7 +3,7 @@ import { R, U } from './rules.js';
 export const by = (db, col, id) => db[col].find((x) => x.id === id) || {};
 export const vnd = U.vnd;
 export const dmy = U.dmy;
-export const ROLE = { manager: 'Quản lý đào tạo', enroll: 'Nhân viên ghi danh', accountant: 'Kế toán', teacher: 'Giáo viên', owner: 'Chủ trung tâm (chỉ xem)' };
+export const ROLE = R.ROLE_TITLE;
 export const TYPE = { reserve: 'Bảo lưu', transfer: 'Chuyển lớp', makeup: 'Học bù', cancel: 'Hủy đăng ký' };
 export const canViewClass = (user) => !!user && ['manager', 'enroll', 'owner'].includes(user.role); // vai trò có trang Lớp học
 export const cx = (...a) => a.filter(Boolean).join(' ');

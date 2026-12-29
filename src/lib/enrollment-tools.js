@@ -74,6 +74,26 @@ export function enrollmentSeats(db, c) {
   return Math.max(0, free);
 }
 
+export function enrollmentClassOptions(db, { studentId, placement, branchId, suggestionsOnly = false }) {
+  const level = R.LEVELS.indexOf(placement?.level) + 1;
+  const courses = new Map(db.courses.map((course) => [course.id, course]));
+  const options = [];
+  for (const cls of db.classes) {
+    const course = courses.get(cls.courseId);
+    if (!course) continue;
+    let match = 0;
+    if (course.id === placement?.courseId) match = 2;
+    else if (level > 0 && course.level === level) match = 1;
+    if (suggestionsOnly && !match) continue;
+    const seats = enrollmentSeats(db, cls);
+    if (!seats || (studentId && enrollmentIssue(db, studentId, cls.id))) continue;
+    options.push({ cls, course, seats, match });
+  }
+  const local = (cls) => Number(!!branchId && cls.branchId === branchId);
+  return options.sort((a, b) => b.match - a.match || local(b.cls) - local(a.cls)
+    || (a.cls.startDate || '').localeCompare(b.cls.startDate || ''));
+}
+
 const CODE_HEADERS = ['ma hoc vien', 'ma', 'student code'];
 const codeKey = (s) => String(s ?? '').trim().toUpperCase();
 

@@ -3,9 +3,11 @@ import { Seed } from './lib/seed.js';
 import { R } from './lib/rules.js';
 import { AUDIT_RETENTION, normalizeAudit, recordAudit, recoverLegacyAudit, retentionCutoff, retentionDays } from './lib/audit.js';
 import { archiveAudit, discardAuditRestore, finishAuditRestore, readAuditArchive, stageAuditRestore } from './lib/audit-archive.js';
-import { branchOfManager, isSystemManager } from './lib/access.js';
+import { branchOfUser, isOwner } from './lib/access.js';
 import { branchView, mergeBranchView } from './lib/branch-db.js';
 import { hasDbTables, validateBackup } from './lib/backup-data.js';
+import { buildPortalSnapshotFromDb } from './lib/portal-snapshot.js';
+import { getUnsettledQrOrders, markQrOrderSettled, syncParentPortal } from './lib/qr-payment.js';
 import { confetti } from './fx.jsx';
 import * as Backup from './lib/backup.js';
 
@@ -60,19 +62,23 @@ function loadDb() {
     let d = null; try { d = JSON.parse(raw); } catch { /* dữ liệu hỏng */ }
     if (hasDbTables(d)) {
       R.migrate(d);
-      if (R.prepareDefaultBranchManagers(d)) {
+      const rolesChanged = R.migrateAccountRoles(d);
+      const branchManagersPrepared = R.prepareDefaultBranchManagers(d);
+      const branchEnrollPrepared = R.prepareDefaultBranchEnroll(d);
+      if (rolesChanged || branchManagersPrepared || branchEnrollPrepared) {
         const rev = d.meta.rev || 0;
         d.meta.rev = rev + 1;
         if (readRaw() !== raw || !write(d)) {
           d.meta.rev = rev;
-          delete d.meta.branchManagersPrepared;
+          if (branchManagersPrepared) delete d.meta.branchManagersPrepared;
+          if (branchEnrollPrepared) delete d.meta.branchEnrollPrepared;
         }
       }
       return { db: d, notice };
     }
     const archive = KEY + '_corrupt_' + Date.now();
     try { localStorage.setItem(archive, raw); }
-    catch { return { error: 'Dữ liệu hiện tại gặp lỗi và trình duyệt không ghi được bản lưu riêng. Bản gốc vẫn được giữ. Hãy liên hệ quản lý toàn hệ thống để khôi phục.' }; }
+    catch { return { error: 'Dữ liệu hiện tại gặp lỗi và trình duyệt không ghi được bản lưu riêng. Bản gốc vẫn được giữ. Hãy liên hệ Chủ trung tâm để khôi phục.' }; }
     notice = 'Dữ liệu đã lưu không hợp lệ. Bản gốc đã được lưu riêng và hệ thống nạp lại dữ liệu demo.';
   }
   let d;
@@ -80,7 +86,7 @@ function loadDb() {
     console.error('Seed.build lỗi', e); d = Seed.minimal();
     notice = (notice ? notice + ' ' : '') + 'Không tạo được dữ liệu demo đầy đủ nên đã nạp dữ liệu nền (chưa có lớp).';
   }
-  R.migrate(d); R.prepareDefaultBranchManagers(d); d.meta.rev = 0;
+  R.migrate(d); R.prepareDefaultBranchManagers(d); R.prepareDefaultBranchEnroll(d); d.meta.rev = 0;
   if (raw !== null && readRaw() !== raw) return { error: 'Dữ liệu đã thay đổi trong lúc tạo bản lưu riêng. Hãy tải lại trang.' };
   if (!write(d) && raw !== null) return { error: 'Bản gốc đã được lưu riêng. Trình duyệt không ghi được dữ liệu demo. Hãy kiểm tra dung lượng rồi tải lại trang.' };
   return { db: d, notice };
@@ -107,7 +113,7 @@ function LoadedStore({ boot, children }) {
   const [auditUnavailable, setAuditUnavailable] = useState(false);
   const archiveState = useRef({ busy: false, copied: new Set() });
   const [user, setUserState] = useState(() => { try { return db.users.find((u) => R.isActiveAccount(db, u) && u.id === sessionStorage.getItem(SKEY)) || null; } catch { return null; } });
-  const branchId = branchOfManager(user);
+  const branchId = branchOfUser(user);
   const visibleDb = useMemo(() => branchId ? branchView(db, user) : db, [db, user, branchId, ver]);
   const [toasts, setToasts] = useState([]);
   const [modal, setModal] = useState(null);
@@ -140,14 +146,17 @@ function LoadedStore({ boot, children }) {
 
   const replaceDb = useCallback((d) => {
     const active = userRef.current, updated = active && d.users.find((x) => x.id === active.id && R.isActiveAccount(d, x));
-    if (active && (!updated || active.role !== updated.role || branchOfManager(active) !== branchOfManager(updated))) setModal(null);
+    if (active && (!updated || active.role !== updated.role || branchOfUser(active) !== branchOfUser(updated))) setModal(null);
     Object.keys(db).forEach((k) => delete db[k]); Object.assign(db, d); snap.current = JSON.stringify(db);
     userRef.current = updated || null;
     if (active && !updated) { try { sessionStorage.removeItem(SKEY); } catch { /* bỏ qua */ } }
     setUserState(userRef.current); setUnsaved(false); setVer((v) => v + 1);
   }, [db]);
   const reload = useCallback(() => { // nạp lại bản đã lưu (bỏ thay đổi chưa lưu)
-    try { const d = JSON.parse(readRaw()); if (hasDbTables(d)) { replaceDb(R.migrate(d)); return true; } } catch { /* bỏ qua */ }
+    try {
+      const d = JSON.parse(readRaw());
+      if (hasDbTables(d)) { R.migrateAccountRoles(d); replaceDb(R.migrate(d)); return true; }
+    } catch { /* bỏ qua */ }
     return false;
   }, [replaceDb]);
 
@@ -176,16 +185,12 @@ function LoadedStore({ boot, children }) {
 
   /* Lưu dữ liệu. Trả về true khi đã lưu. Thất bại (hết dung lượng, bị chặn, tab khác đã ghi trước) thì hoàn tác và báo lỗi rõ ràng. */
   const commit = useCallback((label, opts = {}) => {
-    const { system = false, selfPassword = false, replacement } = opts || {};
-    if (replacement && !isSystemManager(userRef.current)) return false;
-    // Tài khoản chỉ xem (chủ trung tâm): bỏ mọi thay đổi vừa làm trên bộ nhớ, trừ đổi mật khẩu của chính mình và việc hệ thống tự cập nhật
-    if (R.readOnly(userRef.current) && !system && !selfPassword) {
-      reload(); toast('Tài khoản chỉ xem: bạn không thể thay đổi dữ liệu.', 'err'); return false;
-    }
+    const { system = false, replacement } = opts || {};
+    if (replacement && !isOwner(userRef.current)) return false;
     if (storedRev() !== (db.meta.rev || 0)) {
       reload(); toast('Dữ liệu đã được thay đổi ở tab/cửa sổ khác. Đã tải bản mới nhất – hãy thực hiện lại thao tác vừa rồi.', 'err'); return false;
     }
-    const actor = userRef.current, scoped = !system && branchOfManager(actor);
+    const actor = userRef.current, scoped = !system && branchOfUser(actor);
     let candidate = replacement || db;
     if (scoped) {
       try { candidate = mergeBranchView(db, visibleRef.current, actor); }
@@ -248,6 +253,60 @@ function LoadedStore({ boot, children }) {
     };
   }, [user, syncDue]);
 
+  // Đồng bộ 2 chiều với máy chủ Cổng Phụ huynh & Học viên (chạy nền, im lặng bỏ qua nếu chưa bật server cổng 3001)
+  useEffect(() => {
+    syncParentPortal(buildPortalSnapshotFromDb(db)).catch(() => {});
+  }, [db, ver]);
+
+  useEffect(() => {
+    let busy = false;
+    const SYSTEM_QR_ACTOR = { id: 'sys_qr', name: 'Hệ thống VietQR (Phụ huynh)', role: 'accountant' };
+    const pullPortalPayments = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const orders = await getUnsettledQrOrders();
+        for (const ord of orders) {
+          const exists = R.by(db, 'enrollments', ord.enrollmentId);
+          if (!exists) continue;
+          let res;
+          try {
+            res = R.addBankTransfer(db, SYSTEM_QR_ACTOR, ord.enrollmentId, {
+              amount: ord.paidAmount,
+              orderCode: ord.orderCode,
+              bankTxnId: ord.bankTxnId,
+              referenceCode: ord.referenceCode,
+              note: 'Phụ huynh nộp trực tuyến qua Cổng học phí',
+            });
+          } catch (e) {
+            if (/đã được ghi nhận/.test(String(e?.message || ''))) {
+              await markQrOrderSettled(ord.orderCode, { settledNote: 'Đã tồn tại trong sổ thu' }).catch(() => {});
+            }
+            continue;
+          }
+          const label = res.payment
+            ? `Phụ huynh nộp học phí VietQR ${ord.orderCode} (${res.payment.no})`
+            : `Cộng số dư từ VietQR phụ huynh ${ord.orderCode}`;
+          if (commit(label, { system: true })) {
+            await markQrOrderSettled(ord.orderCode, { receiptNo: res.payment?.no || null, settledNote: label }).catch(() => {});
+            if (userRef.current) {
+              toast(res.payment ? `Phụ huynh vừa nộp học phí qua VietQR · Đã lập ${res.payment.no}` : `Đã cộng khoản chuyển khoản QR ${ord.orderCode} vào số dư`, 'ok');
+            }
+          }
+        }
+      } catch { /* máy chủ thanh toán chưa bật: bỏ qua im lặng */ }
+      finally { busy = false; }
+    };
+    pullPortalPayments();
+    const timer = setInterval(pullPortalPayments, 5000);
+    const onFocus = () => pullPortalPayments();
+    addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(timer);
+      removeEventListener('focus', onFocus);
+    };
+  }, [db, commit, toast]);
+
   // Tab khác ghi dữ liệu → đồng bộ ngay để không ghi đè mất thay đổi
   useEffect(() => {
     const f = (e) => { if (e.key === KEY && e.newValue && reload()) toast('Dữ liệu vừa được cập nhật từ tab/cửa sổ khác.', 'info'); };
@@ -265,7 +324,7 @@ function LoadedStore({ boot, children }) {
     catch (e) { toast(e.message, 'err'); return false; }
   }, [commit, toast]);
   const setAuditRetention = useCallback((days) => {
-    if (!isSystemManager(userRef.current) || !AUDIT_RETENTION.includes(days)) return false;
+    if (!isOwner(userRef.current) || !AUDIT_RETENTION.includes(days)) return false;
     return act(() => {
       db.meta.auditRetentionDays = days;
       return 'Đã đổi thời hạn lưu nhật ký';
@@ -277,17 +336,17 @@ function LoadedStore({ boot, children }) {
     setUserState(u); try { u ? sessionStorage.setItem(SKEY, u.id) : sessionStorage.removeItem(SKEY); } catch { /* bỏ qua */ }
   }, []);
   const reset = useCallback(() => {
-    if (!isSystemManager(userRef.current)) return;
-    const fresh = Seed.build(); R.prepareDefaultBranchManagers(fresh);
+    if (!isOwner(userRef.current)) return;
+    const fresh = Seed.build(); R.prepareDefaultBranchManagers(fresh); R.prepareDefaultBranchEnroll(fresh);
     if (commit('Khôi phục dữ liệu demo', { replacement: fresh })) toast('Đã khôi phục dữ liệu demo', 'ok');
   }, [commit, toast]);
 
   const exportData = useCallback(async () => {
     const actor = userRef.current;
-    if (!isSystemManager(actor)) return;
+    if (!isOwner(actor)) return;
     try {
       const payload = await backupPayload(JSON.stringify(db));
-      if (userRef.current?.id !== actor.id || !isSystemManager(userRef.current)) return;
+      if (userRef.current?.id !== actor.id || !isOwner(userRef.current)) return;
       const partial = Backup.isPartial(payload);
       const blob = new Blob([payload], { type: 'application/json' }), a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -303,15 +362,17 @@ function LoadedStore({ boot, children }) {
   }, [db, toast]);
   const applyBackup = useCallback(async (json, label, requireSnapshot) => {
     const actor = userRef.current;
-    if (!isSystemManager(actor)) return false;
+    if (!isOwner(actor)) return false;
     const revision = db.meta.rev || 0;
     const candidate = validateBackup(JSON.parse(json));
+    R.migrateAccountRoles(candidate);
     const archive = backupAuditEntries(candidate), partial = candidate.auditIncomplete === true;
     delete candidate.auditArchive;
     delete candidate.auditIncomplete;
     delete candidate.meta.auditRestoreId;
     R.syncAuto(candidate);
     R.prepareDefaultBranchManagers(candidate);
+    R.prepareDefaultBranchEnroll(candidate);
     try { await Backup.snapshots.add(await backupPayload(JSON.stringify(db)), 'Trước khi khôi phục'); }
     catch (e) { if (requireSnapshot || archive.length) throw e; }
     let restoreId, saved = false;
@@ -321,7 +382,7 @@ function LoadedStore({ boot, children }) {
         await stageAuditRestore(restoreId, archive);
         candidate.meta.auditRestoreId = restoreId;
       }
-      if (userRef.current?.id !== actor.id || !isSystemManager(userRef.current)) return false;
+      if (userRef.current?.id !== actor.id || !isOwner(userRef.current)) return false;
       if ((db.meta.rev || 0) !== revision) throw new Error('Dữ liệu vừa thay đổi trong lúc chuẩn bị khôi phục. Vui lòng thử lại.');
       saved = commit(label, { replacement: candidate });
       if (saved) toast(partial ? label + '. Tệp có dữ liệu nghiệp vụ và các mục nhật ký chờ lưu.' : label, partial ? 'info' : 'ok');
@@ -332,7 +393,7 @@ function LoadedStore({ boot, children }) {
   }, [db, commit, toast]);
   const importData = useCallback(async (file) => {
     const actor = userRef.current;
-    if (!isSystemManager(actor)) return;
+    if (!isOwner(actor)) return;
     try {
       const json = await file.text();
       if (userRef.current?.id === actor.id) await applyBackup(json, 'Đã nạp bản sao lưu', false);
@@ -341,7 +402,7 @@ function LoadedStore({ boot, children }) {
 
   /* --- Trung tâm sao lưu --- */
   const backupNow = useCallback(async () => {
-    if (!isSystemManager(userRef.current)) return;
+    if (!isOwner(userRef.current)) return;
     const r = await runAuto(JSON.stringify(db), true);
     if (r.error) toast(r.error, 'err');
     else if (r.warning) toast(r.warning, 'info');
@@ -349,7 +410,7 @@ function LoadedStore({ boot, children }) {
     else toast(r.folder ? `Đã sao lưu vào thư mục (${r.folder.file})` : 'Đã lưu bản chụp trong trình duyệt', 'ok');
   }, [db, runAuto, toast]);
   const pickFolder = useCallback(async () => {
-    if (!isSystemManager(userRef.current)) return;
+    if (!isOwner(userRef.current)) return;
     try {
       await Backup.folder.pick();
       const r = await runAuto(JSON.stringify(db), true);
@@ -360,11 +421,11 @@ function LoadedStore({ boot, children }) {
     catch (e) { if (e && e.name !== 'AbortError') toast(e.message || 'Không chọn được thư mục.', 'err'); }
   }, [db, runAuto, toast]);
   const regrantFolder = useCallback(async () => {
-    if (!isSystemManager(userRef.current)) return;
+    if (!isOwner(userRef.current)) return;
     try { const f = await Backup.folder.regrant(); if (f.state === 'granted') await runAuto(JSON.stringify(db), true); else await refreshBk(); toast(f.state === 'granted' ? 'Đã cho phép ghi vào thư mục sao lưu' : 'Chưa được cấp quyền ghi vào thư mục', f.state === 'granted' ? 'ok' : 'err'); }
     catch (e) { toast(e.message || 'Không cấp lại được quyền.', 'err'); }
   }, [db, runAuto, refreshBk, toast]);
-  const forgetFolder = useCallback(async () => { if (!isSystemManager(userRef.current)) return; await Backup.folder.forget(); await refreshBk(); toast('Đã bỏ thư mục sao lưu (các tệp trong thư mục vẫn còn nguyên).', 'ok'); }, [refreshBk, toast]);
+  const forgetFolder = useCallback(async () => { if (!isOwner(userRef.current)) return; await Backup.folder.forget(); await refreshBk(); toast('Đã bỏ thư mục sao lưu (các tệp trong thư mục vẫn còn nguyên).', 'ok'); }, [refreshBk, toast]);
   const restoreJson = useCallback(async (json, from) => { // khôi phục từ chuỗi JSON (bản chụp hoặc tệp trong thư mục)
     try {
       if (await applyBackup(json, `Đã khôi phục dữ liệu từ ${from}`, true)) { await refreshBk(); return true; }
@@ -375,9 +436,9 @@ function LoadedStore({ boot, children }) {
     [bk, backupNow, pickFolder, regrantFolder, forgetFolder, restoreJson, refreshBk, visibleDb, ver, user, setUser, commit, toast, act, reset, exportData, importData, modal, auditUnavailable, setAuditRetention]);
   return (
     <Ctx.Provider value={value}>
-      {unsaved && <div className="fixed inset-x-0 top-0 z-[98] flex flex-wrap items-center justify-center gap-3 bg-red-600 px-4 py-2 text-sm font-semibold text-white">⚠️ Dữ liệu CHƯA được lưu vào trình duyệt – có thể mất khi tải lại trang. {isSystemManager(user) ? <button onClick={exportData} className="rounded-none bg-white px-3 py-1 text-red-700">Sao lưu dữ liệu</button> : 'Liên hệ quản lý toàn hệ thống để sao lưu.'}</div>}
-      {isSystemManager(user) && !unsaved && bk.state === 'prompt' && <div className="fixed inset-x-0 top-0 z-[96] flex flex-wrap items-center justify-center gap-3 bg-sky-600 px-4 py-2 text-sm font-semibold text-white">📁 Thư mục sao lưu “{bk.name}” cần được cho phép lại sau khi mở trình duyệt. <button onClick={regrantFolder} className="cursor-pointer rounded-none bg-white px-3 py-0.5 font-bold text-sky-700">Cho phép</button></div>}
-      {isSystemManager(user) && !unsaved && !remindHidden && backupAge >= BACKUP_DAYS && <div className="fixed inset-x-0 top-0 z-[97] flex flex-wrap items-center justify-center gap-3 bg-amber-500 px-4 py-2 text-sm font-semibold text-white">💾 Đã {backupAge} ngày chưa sao lưu. Dữ liệu chỉ nằm trong trình duyệt này – xóa dữ liệu duyệt web sẽ mất hết. <button onClick={exportData} className="rounded-none bg-white px-3 py-1 text-amber-700">Sao lưu ngay</button><button onClick={() => setRemindHidden(true)} className="rounded-none bg-white/20 px-3 py-1 hover:bg-white/30">Để sau</button></div>}
+      {unsaved && <div className="fixed inset-x-0 top-0 z-[98] flex flex-wrap items-center justify-center gap-3 bg-red-600 px-4 py-2 text-sm font-semibold text-white">⚠️ Dữ liệu CHƯA được lưu vào trình duyệt – có thể mất khi tải lại trang. {isOwner(user) ? <button onClick={exportData} className="rounded-none bg-white px-3 py-1 text-red-700">Sao lưu dữ liệu</button> : 'Liên hệ Chủ trung tâm để sao lưu.'}</div>}
+      {isOwner(user) && !unsaved && bk.state === 'prompt' && <div className="fixed inset-x-0 top-0 z-[96] flex flex-wrap items-center justify-center gap-3 bg-sky-600 px-4 py-2 text-sm font-semibold text-white">📁 Thư mục sao lưu “{bk.name}” cần được cho phép lại sau khi mở trình duyệt. <button onClick={regrantFolder} className="cursor-pointer rounded-none bg-white px-3 py-0.5 font-bold text-sky-700">Cho phép</button></div>}
+      {isOwner(user) && !unsaved && !remindHidden && backupAge >= BACKUP_DAYS && <div className="fixed inset-x-0 top-0 z-[97] flex flex-wrap items-center justify-center gap-3 bg-amber-500 px-4 py-2 text-sm font-semibold text-white">💾 Đã {backupAge} ngày chưa sao lưu. Dữ liệu chỉ nằm trong trình duyệt này – xóa dữ liệu duyệt web sẽ mất hết. <button onClick={exportData} className="rounded-none bg-white px-3 py-1 text-amber-700">Sao lưu ngay</button><button onClick={() => setRemindHidden(true)} className="rounded-none bg-white/20 px-3 py-1 hover:bg-white/30">Để sau</button></div>}
       {children}
       {modal}
       <div className="fixed right-4 bottom-4 z-[99] flex flex-col gap-2">

@@ -6,7 +6,7 @@ import { Leads } from './pages/admission.jsx';
 import { Finance, Remind } from './pages/ops.jsx';
 import { R } from './lib/rules.js';
 import { Students, Master, Staff } from './pages/master.jsx';
-import { branchOfManager, isSystemManager, menuFor } from './lib/access.js';
+import { branchOfUser, isOwner, menuFor } from './lib/access.js';
 import { ROLE } from './lib/util.js';
 import { ChangePasswordForm, BackupCenter } from './forms.jsx';
 import { useAsk } from './ui.jsx';
@@ -56,7 +56,7 @@ function Shell({ page = 'dashboard', arg, query = '' }) {
   const { db, user, setUser, reset, exportData, importData, openModal } = useStore(), ask = useAsk(), fileRef = useRef(null), [navOpen, setNavOpen] = useState(false);
   useEffect(() => { setNavOpen(false); }, [page, arg]);
   const key = page === 'class' ? 'classes' : page, menu = menuFor(user);
-  const branchId = branchOfManager(user), branch = R.by(db, 'branches', branchId);
+  const branchId = branchOfUser(user), branch = R.by(db, 'branches', branchId);
   useEffect(() => { if (!menu.includes(key)) location.hash = '#/app/dashboard'; }, [key, menu]);
   if (!menu.includes(key)) return null;
   const Page = page === 'class' ? ClassDetail : PAGES[page] || Dashboard;
@@ -72,7 +72,7 @@ function Shell({ page = 'dashboard', arg, query = '' }) {
           <span className="abc-logo shrink-0">A</span>
           <span className="leading-tight">
             <b className="font-display block text-[17px] font-extrabold tracking-tight text-[#0f172a]">ABC English</b>
-            <small className="text-xs font-medium tracking-wide text-[#64748b]">{branch?.name || 'Quản lý đào tạo'}</small>
+            <small className="text-xs font-medium tracking-wide text-[#64748b]">{branch?.name || 'Toàn trung tâm'}</small>
           </span>
         </a>
         <nav className="space-y-1 w-full" aria-label="Menu chính">
@@ -99,7 +99,7 @@ function Shell({ page = 'dashboard', arg, query = '' }) {
             </i>
             <div className="min-w-0 flex-1">
               <b className="block truncate text-sm text-[#0f172a]">{user.name}</b>
-              <span className="inline-block text-xs font-medium text-[#64748b]">{branchId ? 'Quản lý cơ sở' : ROLE[user.role]}</span>
+              <span className="inline-block text-xs font-medium text-[#64748b]">{ROLE[user.role]}</span>
             </div>
           </div>
           <div className="mt-3 space-y-1">
@@ -109,7 +109,7 @@ function Shell({ page = 'dashboard', arg, query = '' }) {
             <a href="#/login" onClick={() => setUser(null)} className="flex items-center gap-2.5 rounded-none px-3 py-1.5 text-[13px] font-medium text-[#334155] hover:bg-[#fff1f2] hover:text-[#be123c]">
               <Icon name="arrow-right-from-bracket" size={16} className="text-[#64748b]" /> Đăng xuất
             </a>
-            {isSystemManager(user) && (
+            {isOwner(user) && (
               <>
                 <div className="my-2 border-t border-[#e2e8f0]" />
                 <a href="#/app/dashboard" data-testid="open-backup" onClick={(e) => { e.preventDefault(); openModal(<BackupCenter />); }} className="flex items-center gap-2.5 rounded-none px-3 py-1.5 text-[13px] font-medium text-[#475569] hover:bg-[#f1f5f9] hover:text-[#0f172a]">
@@ -133,7 +133,6 @@ function Shell({ page = 'dashboard', arg, query = '' }) {
       <main className="work-bg min-w-0 bg-paper px-4 py-6 md:px-8 md:py-8 lg:px-12 md:pb-24">
         <div key={`${page}/${arg}?${query}`} className="page-in mx-auto max-w-[1440px]">
           {branchId && <p className="no-print mb-4 text-sm font-semibold text-slate-600">Cơ sở phụ trách · {branch?.name || 'Chưa có cơ sở hợp lệ'}</p>}
-          {R.readOnly(user) && <p className="no-print mb-4 flex items-center gap-2 rounded-none border border-sky-200 bg-sky-50 px-4 py-2.5 text-sm font-semibold text-sky-800"><Icon name="eye" /> Chế độ chỉ xem: bạn xem được mọi số liệu nhưng không thay đổi được dữ liệu.</p>}
           <Page id={arg} params={new URLSearchParams(query)} />
         </div>
       </main>
@@ -160,7 +159,7 @@ class ErrorBoundary extends Component {
     try {
       const id = sessionStorage.getItem('abc_center_user_react');
       const db = JSON.parse(localStorage.getItem('abc_center_db_react_v1') || '{}');
-      return isSystemManager(db.users?.find((u) => u.id === id));
+      return isOwner(db.users?.find((u) => u.id === id));
     } catch { return false; }
   };
   download = () => {
@@ -180,7 +179,7 @@ class ErrorBoundary extends Component {
       <div className="grid min-h-screen place-items-center bg-[#f4f7fe] p-6">
         <div className="max-w-lg rounded-none border border-[#e2eaf6] bg-white p-8 shadow-soft">
           <h1 className="flex items-center gap-2 text-xl font-bold text-rose-700"><Icon name="triangle-exclamation" /> Ứng dụng gặp lỗi khi hiển thị</h1>
-          <p className="mt-2 text-sm text-[#4e5f80]">Hãy tải lại trang. Nếu lỗi vẫn còn, liên hệ quản lý toàn hệ thống.</p>
+          <p className="mt-2 text-sm text-[#4e5f80]">Hãy tải lại trang. Nếu lỗi vẫn còn, liên hệ Chủ trung tâm.</p>
           <pre className="mt-3 max-h-32 overflow-auto rounded-none border border-[#e2eaf6] bg-[#f6f9ff] p-3 text-xs whitespace-pre-wrap text-[#132347]">{String(this.state.error.message || this.state.error)}</pre>
           <div className="mt-5 flex flex-wrap gap-2.5">
             <button className="cursor-pointer rounded-none border border-[#2b4cb0] bg-[#3458c4] px-4 py-2 text-sm font-semibold text-white hover:bg-[#2a49aa]" onClick={() => location.reload()}>Tải lại trang</button>

@@ -14,40 +14,39 @@ Hệ thống phục vụ hoạt động vận hành đào tạo toàn diện c�
 
 | Mã | Tác nhân | Vai trò hệ thống | Phạm vi & trách nhiệm chính |
 | :--- | :--- | :--- | :--- |
-| **A1** | **Quản lý toàn hệ thống** | `manager` (không gắn cơ sở) | Toàn quyền quản trị đào tạo, danh mục gốc, nhân sự, phân công quản lý cơ sở, duyệt yêu cầu, chấm công, tài chính, sao lưu/khôi phục và xử lý hồ sơ liên cơ sở. |
-| **A2** | **Quản lý cơ sở** | `manager` (gắn `branchId`) | Kế thừa quyền quản lý đào tạo trong phạm vi cơ sở được giao (lớp, lịch, học viên, tư vấn, học phí, thu chi, duyệt yêu cầu, báo cáo, nhật ký cơ sở); không thao tác **Nhân viên** và **Danh mục** hệ thống. |
+| **A1** | **Chủ trung tâm** | `owner` | Quản trị danh mục và tài khoản, sao lưu và khôi phục, duyệt đơn liên cơ sở, xem báo cáo và nhật ký toàn trung tâm. |
+| **A2** | **Quản lý cơ sở** | `manager` (gắn `branchId`) | Điều hành lớp, xếp lịch, duyệt đơn, giảm học phí, xác nhận chấm công, điều chỉnh điểm danh đã lưu, cấp chứng nhận và xem báo cáo cơ sở. |
 | **A3** | **Nhân viên ghi danh** | `enroll` | Quản lý khách tư vấn (Lead), lịch hẹn tư vấn/học thử/kiểm tra đầu vào, quản lý hồ sơ học viên, ghi danh, tạo đơn yêu cầu đặc biệt, học lại sau bảo lưu, nhắc phụ huynh. |
 | **A4** | **Kế toán** | `accountant` | Thu học phí, chia đợt đóng, in biên lai, hủy phiếu thu, hoàn tiền từ số dư, ghi nhận thu chi & lãi/lỗ, xem bảng thù lao, nhắc học phí, xem báo cáo. |
 | **A5** | **Giáo viên** | `teacher` | Xem lịch dạy và thống kê ca dạy, điểm danh buổi học, nhập điểm BTVN và điểm thi 4 kỹ năng, viết nhận xét học viên và in phiếu kết quả học tập. |
-| **A6** | **Chủ trung tâm** | `owner` | Quyền **chỉ xem (Read-only)** trên toàn bộ số liệu tổng quan, lớp học, lịch, học viên, học phí, thu chi, báo cáo, tư vấn và nhật ký; mọi thao tác ghi đều bị chặn. |
 | **A7** | **Khách / Phụ huynh (Web công khai)** | Tác nhân ngoài (`build:web`, không đăng nhập nội bộ) | Tra cứu khóa học, lớp sắp khai giảng, học phí, cơ sở và gửi yêu cầu tư vấn / học thử / kiểm tra đầu vào trên website tuyển sinh công khai. |
 
 ### 1.1b. Tài khoản demo (mật khẩu `123456`)
 
 | Tên đăng nhập | Vai trò | Ghi chú |
 | :--- | :--- | :--- |
-| `quanlydaotao` | Quản lý toàn hệ thống | Đổi tên từ `quanly` ở bản nâng cấp |
 | `quanlycoso1`, `quanlycoso2`… | Quản lý cơ sở | Tạo ở mục *Nhân viên → Quản lý theo cơ sở* |
 | `ghidanh` | Nhân viên ghi danh | — |
 | `ketoan` | Kế toán | — |
 | `gv1`, `gv2` | Giáo viên | Liên kết hồ sơ giáo viên |
-| `chutrungtam` | Chủ trung tâm (chỉ xem) | Tạo sẵn trong dữ liệu demo |
+| `chutrungtam` | Chủ trung tâm | Tạo sẵn trong dữ liệu demo |
+
+Tài khoản quản lý toàn hệ thống trong dữ liệu cũ chuyển sang vai trò Chủ trung tâm khi mở ứng dụng. Tên đăng nhập và mật khẩu được giữ để người dùng tiếp tục đăng nhập.
 
 ### 1.2. Ma trận phân quyền nghiệp vụ
 
-| Phân hệ / Quyền (`PERMS`) | QL Hệ thống | QL Cơ sở | Ghi danh | Kế toán | Giáo viên | Chủ trung tâm |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Quản trị nhân sự & danh mục (`master`) | Ghi | — | — | — | — | — |
-| Quản lý lớp học & xếp lịch (`klass`) | Ghi | Ghi (CS) | Xem | — | — | Xem |
-| Phê duyệt đơn & chấm công (`approve`) | Ghi | Ghi (CS) | — | — | — | — |
-| Quản lý tư vấn & học viên (`lead`, `student`) | Ghi | Ghi (CS) | Ghi | — | — | Xem |
-| Ghi danh & tạo đơn yêu cầu (`enroll`, `request`) | Ghi | Ghi (CS) | Ghi | Xem (ĐK) | — | Xem |
-| Giảm học phí / học bổng (`discount`) | Ghi | Ghi (CS) | — | — | — | Xem |
-| Thu phí, hoàn tiền, chia đợt (`pay`) | Ghi | Ghi (CS) | — | Ghi | — | Xem |
-| Thu chi & lãi/lỗ (`finance`) | Ghi | Ghi (CS) | — | Ghi | — | Xem |
-| Điểm danh, điểm số, nhận xét (`attend`) | Ghi | Ghi (CS) | — | — | Ghi (lớp dạy) | Xem |
-| Nhắc phụ huynh (`remind`) | Ghi | Ghi (CS) | Ghi | Ghi | — | — |
-| Báo cáo & Nhật ký (`report`, `audit`) | Xem | Xem (CS) | — | Xem (BC) | — | Xem |
+| Phân hệ | Chủ trung tâm | Quản lý cơ sở | Ghi danh | Kế toán | Giáo viên |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Quản trị nhân sự, danh mục, sao lưu | Quản lý | — | — | — | — |
+| Lớp học và thời khóa biểu | Xem | Quản lý tại cơ sở | Xem | — | Xem lịch dạy |
+| Đơn yêu cầu và chấm công | Duyệt đơn liên cơ sở | Duyệt đơn nội bộ và ca dạy | Tạo đơn | — | Xem thống kê ca dạy |
+| Tư vấn, hồ sơ học viên và ghi danh | Xem | Xem hồ sơ và đăng ký tại cơ sở | Quản lý | Xem đăng ký | — |
+| Giảm học phí | Xem | Duyệt tại cơ sở | — | — | — |
+| Học phí và công nợ | Xem, xử lý hủy phiếu ngoại lệ sau khóa học | Xem công nợ tại cơ sở | Xem công nợ | Quản lý | — |
+| Thu chi | Xem | Xem báo cáo tại cơ sở | — | Quản lý | — |
+| Điểm danh và bảng điểm | — | Sửa điểm danh đã lưu, xem điểm tại cơ sở | — | — | Ghi tại lớp dạy |
+| Nhắc phụ huynh | — | — | Lịch học, chuyên cần | Học phí | — |
+| Báo cáo và nhật ký | Xem toàn trung tâm | Xem tại cơ sở | — | Xem báo cáo | — |
 
 ---
 
@@ -60,10 +59,7 @@ flowchart LR
     ACC["Kế toán"]
     TCH["Giáo viên"]
     BMGR["Quản lý cơ sở"]
-    SMGR["Quản lý toàn hệ thống"]
-    OWNER["Chủ trung tâm (Chỉ xem)"]
-
-    SMGR -.->|"Kế thừa"| BMGR
+    OWNER["Chủ trung tâm"]
 
     subgraph SYS["Hệ thống Quản lý Đào tạo – ABC English"]
         direction TB
@@ -91,21 +87,19 @@ flowchart LR
     TCH --> P5
 
     BMGR --> P0
-    BMGR --> P1
+    BMGR -.->|"Xem hồ sơ và đăng ký"| P1
     BMGR --> P2
     BMGR --> P3
     BMGR --> P4
     BMGR --> P5
     BMGR --> P6
 
-    SMGR --> P6
-
     OWNER --> P0
     OWNER -.->|"Chỉ xem"| P1
     OWNER -.->|"Chỉ xem"| P2
-    OWNER -.->|"Chỉ xem"| P3
+    OWNER -->|"Duyệt đơn liên cơ sở"| P3
     OWNER -.->|"Chỉ xem"| P4
-    OWNER -.->|"Chỉ xem"| P6
+    OWNER --> P6
 ```
 
 ---
@@ -118,7 +112,6 @@ flowchart LR
 flowchart LR
     GUEST["Khách / Phụ huynh (Web công khai)"]
     ENROLL["Nhân viên ghi danh"]
-    MGR["Quản lý đào tạo"]
 
     subgraph SUB1["Phân hệ Tuyển sinh & Học viên"]
         direction TB
@@ -138,9 +131,6 @@ flowchart LR
     ENROLL --> UC04
     ENROLL --> UC05
     ENROLL --> UC06
-    MGR --> UC02
-    MGR --> UC05
-    MGR --> UC06
 
     UC01 -.->|"Tạo hồ sơ"| UC02
     UC02B -.->|"«extend»"| UC02
@@ -153,7 +143,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    MGR["Quản lý đào tạo"]
+    MGR["Quản lý cơ sở"]
     ENROLL["Nhân viên ghi danh"]
     TCH["Giáo viên"]
 
@@ -198,7 +188,8 @@ flowchart LR
 ```mermaid
 flowchart LR
     ENROLL["Nhân viên ghi danh"]
-    MGR["Quản lý đào tạo"]
+    MGR["Quản lý cơ sở"]
+    OWNER["Chủ trung tâm"]
 
     subgraph SUB3["Phân hệ Ghi danh & Yêu cầu đặc biệt"]
         direction TB
@@ -223,10 +214,8 @@ flowchart LR
     ENROLL --> UC19
     ENROLL --> UC21
 
-    MGR --> UC14
-    MGR --> UC15
-    MGR --> UC20
-    MGR --> UC21
+    MGR -->|"Nội bộ"| UC20
+    OWNER -->|"Liên cơ sở"| UC20
 
     UC14 -.->|"«include»"| CHK_EN
     UC15 -.->|"«include»"| UC14
@@ -242,7 +231,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     ACC["Kế toán"]
-    MGR["Quản lý đào tạo"]
+    MGR["Quản lý cơ sở"]
     OWNER["Chủ trung tâm"]
 
     subgraph SUB4["Phân hệ Học phí & Tài chính"]
@@ -266,15 +255,10 @@ flowchart LR
     ACC --> UC28
     ACC --> UC29
 
-    MGR --> UC22
     MGR --> UC24
-    MGR --> UC25
-    MGR --> UC26
-    MGR --> UC27
-    MGR --> UC28
-    MGR --> UC29
 
-    OWNER -.->|"Chỉ xem"| UC29
+    OWNER -->|"Phiếu sau khi hoàn thành khóa học"| UC26
+    OWNER --> UC29
 
     UC23 -.->|"«extend»"| UC22
     UC22 -.->|"«include»"| UPD_LED
@@ -287,7 +271,7 @@ flowchart LR
 ```mermaid
 flowchart LR
     TCH["Giáo viên"]
-    MGR["Quản lý đào tạo"]
+    MGR["Quản lý cơ sở"]
     ACC["Kế toán"]
 
     subgraph SUB5["Phân hệ Đào tạo & Chấm công"]
@@ -308,13 +292,10 @@ flowchart LR
     TCH --> UC32
     TCH --> UC34
 
-    MGR --> UC30
-    MGR --> UC31
-    MGR --> UC32
+    MGR -->|"Điều chỉnh điểm danh đã lưu"| UC30
+    MGR -.->|"Xem bảng điểm"| UC32
     MGR --> UC33
     MGR --> UC35
-    MGR --> UC36
-
     ACC --> UC36
 
     UC30 -.->|"«include»"| CHK_EDIT
@@ -326,7 +307,6 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    SMGR["Quản lý toàn hệ thống"]
     BMGR["Quản lý cơ sở"]
     ENROLL["Nhân viên ghi danh"]
     ACC["Kế toán"]
@@ -344,12 +324,11 @@ flowchart LR
         UC44(["UC-44: Sao lưu tự động & khôi phục dữ liệu"])
     end
 
-    SMGR --> UC37
-    SMGR --> UC38
-    SMGR --> UC39
-    SMGR --> UC44
+    OWNER --> UC37
+    OWNER --> UC38
+    OWNER --> UC39
+    OWNER --> UC44
 
-    BMGR --> UC40
     BMGR --> UC41
     BMGR --> UC42
     BMGR --> UC43
@@ -409,14 +388,14 @@ stateDiagram-v2
 - **Tiền điều kiện:** Tài khoản đã tồn tại, đang hoạt động (không bị khóa thiết lập mật khẩu và nếu là giáo viên thì hồ sơ giáo viên đang ở trạng thái `Đang dạy` — `R.isActiveAccount`).
 - **Luồng chính:**
   1. Người dùng nhập tên đăng nhập và mật khẩu tại màn hình Đăng nhập.
-  2. Hệ thống kiểm tra trạng thái khóa đăng nhập (`lockout.js`), xác thực thông tin và mở trang **Tổng quan** (hiển thị khối *Việc cần làm hôm nay* phân 3 nhóm **Đào tạo / Học phí / Tuyển sinh** theo vai trò; ẩn với Chủ trung tâm).
+  2. Hệ thống kiểm tra trạng thái khóa đăng nhập (`lockout.js`), xác thực thông tin và mở trang **Tổng quan** (hiển thị khối *Việc cần làm hôm nay* phân 3 nhóm **Đào tạo / Học phí / Tuyển sinh** theo vai trò).
   3. Người dùng có thể chọn **Đổi mật khẩu** ở thanh bên bất kỳ lúc nào bằng cách nhập mật khẩu hiện tại và mật khẩu mới.
 - **Ngoại lệ:** Nhập sai mật khẩu liên tiếp **5 lần** → hệ thống tự động khóa đăng nhập **5 phút** (có bộ đếm ngược, không bị xóa khi tải lại trang). Tài khoản giáo viên đã chuyển trạng thái `Nghỉ` bị chặn đăng nhập, giữ phiên và mọi thao tác điểm danh/nhập điểm/nhận xét.
 
 ---
 
 ### UC-02 / UC-05: Tiếp nhận tư vấn, Kiểm tra đầu vào & Chuyển đổi thành học viên
-- **Tác nhân:** Nhân viên ghi danh, Quản lý đào tạo (nguồn dữ liệu có thể đến từ Khách qua Cổng tuyển sinh hoặc nhập Excel/CSV).
+- **Tác nhân:** Nhân viên ghi danh (nguồn dữ liệu có thể đến từ Khách qua Cổng tuyển sinh hoặc nhập Excel/CSV).
 - **Tiền điều kiện:** Người dùng có quyền `lead`.
 - **Luồng chính:**
   1. Nhân viên tạo mới hoặc nhập danh sách khách tư vấn (Lead), phân công người phụ trách theo cơ sở.
@@ -430,7 +409,7 @@ stateDiagram-v2
 ---
 
 ### UC-08 / UC-10: Xếp lịch học & Xác nhận mở lớp
-- **Tác nhân:** Quản lý đào tạo (toàn hệ thống hoặc cơ sở).
+- **Tác nhân:** Quản lý cơ sở.
 - **Tiền điều kiện:** Lớp đang ở trạng thái `Nháp` hoặc `Mở đăng ký` (cho `UC-08`); lớp ở trạng thái `Mở đăng ký` (cho `UC-10`).
 - **Luồng chính:**
   1. Quản lý chọn phòng học, giáo viên, trợ giảng (nếu có), ngày khai giảng, các thứ trong tuần và khung giờ học (`start`–`end`).
@@ -444,7 +423,7 @@ stateDiagram-v2
 ---
 
 ### UC-11 / UC-12: Đổi lịch 1 buổi, Đổi GV hàng loạt & Dời lịch nghỉ lễ
-- **Tác nhân:** Quản lý đào tạo.
+- **Tác nhân:** Quản lý cơ sở.
 - **Tiền điều kiện:** Các buổi cần dời/đổi chưa diễn ra (`!held`) và thuộc lớp `Mở đăng ký` hoặc `Đang học`.
 - **Luồng chính:**
   1. **Đổi lịch 1 buổi (`R.rescheduleSession`):** Chọn ngày, khung giờ, phòng học, giáo viên/trợ giảng mới kèm lý do; hệ thống chặn đổi sang ngày/khung giờ đã qua trong ngày (`start < clock()`) hoặc trước buổi đã tổ chức, kiểm tra trùng tài nguyên/học viên và sức chứa phòng.
@@ -454,7 +433,7 @@ stateDiagram-v2
 ---
 
 ### UC-13V: Xem Thời khóa biểu (Lịch tuần ma trận)
-- **Tác nhân:** Quản lý đào tạo, Nhân viên ghi danh, Giáo viên (xem lịch dạy của mình), Chủ trung tâm (chỉ xem).
+- **Tác nhân:** Quản lý cơ sở, Nhân viên ghi danh, Giáo viên (xem lịch dạy của mình), Chủ trung tâm (chỉ xem).
 - **Luồng chính:**
   1. Người dùng mở **Thời khóa biểu** (giáo viên: **Lịch dạy của tôi**), lọc theo chi nhánh, giáo viên, phòng.
   2. Hệ thống hiển thị **ma trận 3 khung giờ × 7 ngày**: **Sáng** (trước 12:00), **Chiều** (12:00–17:30), **Tối** (từ 17:30). Cột *hôm nay* được làm nổi bật kèm số buổi trong ngày; hàng khung giờ trống cả tuần tự thu gọn.
@@ -463,7 +442,7 @@ stateDiagram-v2
   5. Quản lý có thêm nút **Dời lịch nghỉ lễ** (`UC-12`); giáo viên có nút **Điểm danh** ngay trên thẻ buổi đã đến hạn.
 
 ### UC-14: Đăng ký học (Ghi danh) & Tái đăng ký
-- **Tác nhân:** Nhân viên ghi danh, Quản lý đào tạo.
+- **Tác nhân:** Nhân viên ghi danh, Quản lý cơ sở.
 - **Tiền điều kiện:** Học viên đang ở trạng thái `Hoạt động`; lớp đang `Mở đăng ký` hoặc `Đang học` (nhưng chưa học quá `lateJoin = 2` buổi).
 - **Luồng chính:**
   1. Nhân viên chọn học viên và lớp mục tiêu (hoặc chọn **Đăng ký tiếp** từ một khóa đã `Hoàn thành`).
@@ -475,8 +454,8 @@ stateDiagram-v2
 ---
 
 ### UC-16 → UC-21: Xử lý Yêu cầu đặc biệt (Bảo lưu, Chuyển lớp, Học bù, Hủy) & Học lại
-- **Tác nhân:** Nhân viên ghi danh (tạo yêu cầu, xếp học lại), Quản lý đào tạo (duyệt / từ chối).
-- **Quy tắc chung:** Mọi yêu cầu phải ghi lý do; một đăng ký không thể có đồng thời 2 yêu cầu rời lớp (`reserve` / `transfer` / `cancel`) đang `Chờ duyệt`. Chỉ Quản lý đào tạo mới được duyệt/từ chối (`NFR-01`).
+- **Tác nhân:** Nhân viên ghi danh (tạo yêu cầu, xếp học lại), Quản lý cơ sở (duyệt đơn nội bộ), Chủ trung tâm (duyệt đơn liên cơ sở).
+- **Quy tắc chung:** Mọi yêu cầu phải ghi lý do; một đăng ký không thể có đồng thời 2 yêu cầu rời lớp (`reserve` / `transfer` / `cancel`) đang `Chờ duyệt`. Quản lý cơ sở duyệt hoặc từ chối đơn nội bộ. Chủ trung tâm xử lý đơn liên cơ sở.
 - **Chi tiết 4 loại yêu cầu khi được duyệt (`UC-20`):**
   1. **Bảo lưu (`reserve`):** Chỉ áp dụng cho đăng ký `Đã xác nhận` ở lớp `Đang học`, đã học **≤ 50%** số buổi (`BR-05`); hệ thống chặn bảo lưu `0 đ` khi học viên chưa đóng tiền và chưa học buổi nào (yêu cầu hủy đăng ký thay vì bảo lưu). Hệ thống tính tiền bảo lưu = `Đã đóng − Giá trị buổi đã học`, tạo phiếu bảo lưu hạn **3 tháng**, tự hủy các buổi học bù chưa học và **chốt phí các buổi đã học** (`settledFee`). Nếu số đã đóng nhỏ hơn phí buổi đã học (ví dụ sau khi hủy phiếu thu) thì phần chênh lệch vẫn là **công nợ** để Kế toán thu tiếp (phiếu thu gắn `afterExit`); số nợ được ghi vào kết quả duyệt và cảnh báo trước trong hộp thoại tạo yêu cầu bảo lưu. Khi **Học lại (`UC-21`)**, chọn lớp khác cùng khóa (có nút *Học lại* ngay trên màn hình Đơn yêu cầu), tự giữ tỷ lệ giảm học phí cũ và trừ khoản bảo lưu vào đăng ký mới (`BR-06`).
   2. **Chuyển lớp (`transfer`):** Chỉ chuyển giữa các khóa **cùng trình độ** (`BR-07`), lớp đích đáp ứng đủ điều kiện ghi danh. Giữ nguyên tỷ lệ giảm học phí; tiền chuyển sang lớp mới = `Đã đóng − Giá trị buổi đã học ở lớp cũ`; lệch phí đắt hơn thì còn phải đóng thêm, rẻ hơn thì phần dư cộng vào **Số dư học viên** (`BR-08`).
@@ -486,7 +465,7 @@ stateDiagram-v2
 ---
 
 ### UC-22 / UC-26 / UC-27: Thu học phí, Hủy phiếu thu & Hoàn tiền từ số dư
-- **Tác nhân:** Kế toán, Quản lý đào tạo.
+- **Tác nhân:** Kế toán.
 - **Luồng chính (`UC-22`):**
   1. Chọn đăng ký còn công nợ (`due > 0`), nhập số tiền (không vượt số còn nợ), chọn hình thức (`Tiền mặt`, `Chuyển khoản`, `Số dư`) và ghi chú.
   2. Hệ thống cấp số phiếu thu tăng dần duy nhất, trừ số dư (nếu thanh toán bằng số dư) và ghi sổ số dư (`ledger`).
@@ -498,17 +477,17 @@ stateDiagram-v2
 ---
 
 ### UC-30 / UC-32 / UC-33: Điểm danh, Bảng điểm & Giấy chứng nhận
-- **Tác nhân:** Giáo viên (lớp phụ trách), Quản lý đào tạo.
+- **Tác nhân:** Giáo viên (lớp phụ trách), Quản lý cơ sở.
 - **Luồng chính:**
   1. **Điểm danh (`UC-30`):** Giáo viên chọn buổi đã/đang diễn ra (không điểm danh buổi tương lai, không điểm danh lớp chưa mở) và ghi nhận trạng thái (`Có mặt`, `Đi muộn`, `Nghỉ có phép` kèm lý do, `Vắng`) cùng điểm BTVN (`0–10`) cho học viên chính thức và học viên học bù. Ký hiệu hiển thị: `✓` có mặt, `M` đi muộn, `P` nghỉ có phép, **`X` vắng**, `B` đã học bù.
-  2. **Sửa điểm danh cũ:** Giáo viên được sửa trong vòng **7 ngày**; quá 7 ngày chỉ Quản lý đào tạo được sửa và bắt buộc ghi lý do.
+  2. **Sửa điểm danh cũ:** Giáo viên được sửa trong vòng **7 ngày**; quá 7 ngày chỉ Quản lý cơ sở được sửa và bắt buộc ghi lý do.
   3. **Bảng điểm & Nhận xét (`UC-31`, `UC-32`):** Nhập điểm tổng và 4 kỹ năng (Nghe, Nói, Đọc, Viết) đầu vào/cuối kỳ, xem độ tiến bộ, viết nhận xét tối đa 600 ký tự và in **Phiếu kết quả học tập A4** cho từng học viên hoặc cả lớp.
   4. **Giấy chứng nhận (`UC-33`):** Quản lý in giấy chứng nhận cho học viên ở trạng thái `Hoàn thành` của lớp đã kết thúc và đạt tỷ lệ chuyên cần **≥ 80%**.
 
 ---
 
 ### UC-35 / UC-36: Chấm công Giáo viên / Trợ giảng & Bảng thù lao
-- **Tác nhân:** Quản lý đào tạo (chấm công & duyệt ca), Kế toán (tổng hợp & chi trả).
+- **Tác nhân:** Quản lý cơ sở (chấm công & duyệt ca), Kế toán (tổng hợp & chi trả).
 - **Luồng chính:**
   1. Quản lý hệ thống thiết lập lịch rảnh và đơn giá thù lao (`Theo ca` hoặc `Theo giờ`) cho giáo viên và trợ giảng trong Danh mục (`UC-38`).
   2. Sau khi buổi học đã diễn ra/điểm danh, Quản lý xác nhận sự có mặt của trợ giảng và duyệt (hoặc từ chối) ca dạy (`confirmSessions`).

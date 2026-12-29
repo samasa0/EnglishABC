@@ -2,25 +2,28 @@
  * Dùng chung cho:
  *   - phần mềm nội bộ (public.jsx truyền dữ liệu từ CSDL + mở hộp thoại Đăng ký học thử & Cổng học viên);
  *   - website công khai (web.jsx đọc public/site-data.json, form gửi tới SITE.lead.endpoint). */
-import { useEffect, useState } from 'react';
-import { Reveal, ScrollProgress, BackToTop, useScrolled, confetti } from '../fx.jsx';
+import { useEffect, useRef, useState } from 'react';
+import { Reveal, useScrolled, confetti } from '../fx.jsx';
 import { CFG, U } from '../lib/rules.js';
 import { NEEDS } from '../lib/site-data.js';
 import { leadEndpoint, sendLead, rateLimited } from '../lib/lead.js';
 import { SITE, telHref, zaloHref, mapHref, mapEmbed } from '../site.config.js';
 import { Icon } from '../icons.jsx';
+import { AiAdvisorWidget } from '../ai-advisor.jsx';
+import '../website.css';
 
 const Ic = ({ name, className = '', weight }) => <Icon name={name} className={className} weight={weight} />;
 const vnd = U.vnd, dmy = U.dmy;
 const find = (list, id) => list.find((x) => x.id === id) || {};
 const fullAddr = (addr) => (!addr ? SITE.city : addr.toLowerCase().includes(SITE.city.toLowerCase()) ? addr : `${addr}, ${SITE.city}`);
-const scrollTo = (id) =>
-  document.getElementById(id)?.scrollIntoView({
-    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-  });
+const scrollBehavior = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+const scrollTo = (id) => {
+  const target = document.getElementById(id);
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ behavior: scrollBehavior() });
+};
 
-const INP =
-  'w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-[#0f2143] transition placeholder:text-slate-400 focus:border-[#0b1f47] focus:ring-3 focus:ring-blue-100 focus:outline-none';
+const INP = 'abc-field';
 const Fld = ({ label, children }) => (
   <label className="mb-3.5 flex flex-col gap-1.5 text-[13px] font-bold text-slate-700">
     <span>{label}</span>
@@ -32,45 +35,29 @@ const Logo = ({ light }) => (
   <a
     href="#/"
     onClick={(e) => {
-      if (!location.hash || location.hash === '#/' || location.hash === '#/home') {
-        e.preventDefault();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+      e.preventDefault();
+      window.scrollTo({ top: 0, behavior: scrollBehavior() });
     }}
-    className="flex shrink-0 items-center gap-3 whitespace-nowrap no-underline hover:no-underline"
+    className={`abc-lockup${light ? ' abc-lockup-light' : ''}`}
   >
-    <span className="abc-logo">A</span>
-    <span className="leading-tight">
-      <b className={`block text-[1.15rem] font-extrabold tracking-tight ${light ? 'text-white' : 'text-[#0b1f47]'}`}>
-        ABC ENGLISH
-      </b>
-      <small
-        className={`block text-[10px] font-bold uppercase tracking-[0.12em] ${
-          light ? 'text-slate-300' : 'text-[#d92d20]'
-        }`}
-      >
-        Anh ngữ Học thuật & Giao tiếp
-      </small>
-    </span>
+    <span className="abc-logo shrink-0" aria-hidden="true">A</span>
+    <b>{SITE.name}</b>
   </a>
 );
 
-const SectionHeader = ({ eyebrow, title, desc, action, light }) => (
-  <div className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-slate-200/80 pb-5">
-    <div className="max-w-2xl">
-      {eyebrow && <p className={`abc-eyebrow ${light ? '!text-amber-400' : ''}`}>{eyebrow}</p>}
-      <h2 className={`abc-heading ${light ? '!text-white' : ''}`}>{title}</h2>
-      {desc && (
-        <p className={`mt-2.5 text-[15px] leading-relaxed ${light ? 'text-slate-300' : 'text-slate-600'}`}>{desc}</p>
-      )}
-    </div>
+const SectionHeader = ({ title, action }) => (
+  <div className="abc-section-heading">
+    <h2 className="abc-heading">{title}</h2>
     {action && <div className="shrink-0">{action}</div>}
   </div>
 );
 
 export function useContact(data) {
   const hotline = SITE.hotline || data.branches[0]?.phone || '';
-  return { hotline, tel: telHref(hotline), zalo: zaloHref(SITE.zalo || hotline) };
+  const branchHotlines = data.branches
+    .map(({ id, name, phone }) => ({ id, name, phone, href: telHref(phone) }))
+    .filter(({ href }) => href);
+  return { hotline, tel: telHref(hotline), zalo: zaloHref(SITE.zalo || hotline), branchHotlines };
 }
 
 function ContactDock({ contact, onRegister }) {
@@ -85,7 +72,7 @@ function ContactDock({ contact, onRegister }) {
             rel="noopener"
             aria-label="Nhắn Zalo cho trung tâm"
             title="Tư vấn qua Zalo"
-            className="abc-dock-btn bg-[#0068ff] transition-transform hover:scale-105"
+            className="abc-dock-btn border border-[var(--abc-line)] bg-white !text-[var(--abc-brand)] transition hover:bg-[var(--abc-tint)]"
           >
             <span className="text-[0.76rem] font-black tracking-tight">Zalo</span>
           </a>
@@ -95,7 +82,7 @@ function ContactDock({ contact, onRegister }) {
             href={contact.tel}
             aria-label={`Gọi hotline ${contact.hotline}`}
             title={`Hotline ${contact.hotline}`}
-            className="abc-dock-btn bg-[#d92d20] transition-transform hover:scale-105"
+            className="abc-dock-btn bg-[var(--abc-brand)] transition-transform hover:scale-105"
           >
             <Ic name="phone" weight="fill" className="text-xl" />
           </a>
@@ -103,10 +90,10 @@ function ContactDock({ contact, onRegister }) {
       </div>
       <nav
         aria-label="Liên hệ nhanh"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-3 border-t border-slate-200 bg-white/98 pb-[env(safe-area-inset-bottom)] text-xs font-extrabold shadow-[0_-8px_24px_-12px_rgba(11,31,71,0.2)] md:hidden"
+        className="abc-contact-mobile fixed inset-x-0 bottom-0 z-40 grid grid-cols-3 border-t border-slate-200 bg-white/98 pb-[env(safe-area-inset-bottom)] text-xs font-extrabold shadow-[0_-8px_24px_-12px_rgba(11,31,71,0.2)] md:hidden"
       >
         {contact.tel ? (
-          <a href={contact.tel} className="flex flex-col items-center gap-0.5 py-2.5 text-[#d92d20] no-underline">
+          <a href={contact.tel} className="flex flex-col items-center gap-0.5 py-2.5 text-[var(--abc-brand)] no-underline">
             <Ic name="phone" weight="fill" className="text-xl" />
             Gọi hotline
           </a>
@@ -118,7 +105,7 @@ function ContactDock({ contact, onRegister }) {
             href={contact.zalo}
             target="_blank"
             rel="noopener"
-            className="flex flex-col items-center gap-0.5 py-2.5 text-[#0068ff] no-underline"
+            className="flex flex-col items-center gap-0.5 py-2.5 text-[var(--abc-brand)] no-underline"
           >
             <Ic name="chat" weight="fill" className="text-xl" />
             Chat Zalo
@@ -129,7 +116,7 @@ function ContactDock({ contact, onRegister }) {
         <button
           type="button"
           onClick={onRegister}
-          className="m-1.5 flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg bg-[#d92d20] text-white"
+          className="m-1.5 flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg bg-[var(--abc-brand)] text-white"
         >
           <Ic name="graduation-cap" weight="fill" className="text-lg" />
           Đăng ký học thử
@@ -139,12 +126,13 @@ function ContactDock({ contact, onRegister }) {
   );
 }
 
-function LeadForm({ data, selection, saveLocal, contact }) {
+export function LeadForm({ data, selection, saveLocal, contact }) {
   const [need, setNeed] = useState(selection.need || 'test');
   const [course, setCourse] = useState(selection.course || '');
   const [branch, setBranch] = useState(selection.branch || '');
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false), [done, setDone] = useState(null);
   const canSubmit = !!saveLocal || !!leadEndpoint();
+  const { branchHotlines } = contact;
 
   async function submit(e) {
     e.preventDefault();
@@ -194,13 +182,13 @@ function LeadForm({ data, selection, saveLocal, contact }) {
 
   if (done || !canSubmit) {
     return (
-      <div role="status" className="rounded-2xl border border-slate-200 bg-white p-7 text-[#0f2143] shadow-lg md:p-8">
+      <div role="status" className="abc-card p-6 md:p-8">
         {done?.ok ? (
           <>
-            <span className="grid size-12 place-items-center rounded-xl bg-emerald-600 text-2xl text-white">
+            <span className="grid size-12 place-items-center rounded-xl bg-brand text-2xl text-white">
               <Ic name="circle-check" weight="fill" />
             </span>
-            <h3 className="mt-4 text-xl font-extrabold tracking-tight text-[#0b1f47]">
+            <h3 className="mt-4 text-xl font-extrabold tracking-tight text-[var(--abc-ink)]">
               Đã tiếp nhận phiếu đăng ký của {done.name || 'bạn'}!
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
@@ -211,30 +199,42 @@ function LeadForm({ data, selection, saveLocal, contact }) {
           </>
         ) : (
           <>
-            <span className="grid size-12 place-items-center rounded-xl bg-amber-400 text-2xl text-[#0b1f47]">
-              <Ic name="phone" weight="fill" />
-            </span>
-            <h3 className="mt-4 text-xl font-extrabold tracking-tight text-[#0b1f47]">{canSubmit ? 'Chưa gửi được biểu mẫu trực tuyến' : 'Liên hệ để đăng ký tư vấn hoặc học thử'}</h3>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              {canSubmit ? 'Chưa kết nối được cổng tiếp nhận. ' : ''}Bạn có thể gọi hotline hoặc nhắn Zalo để trung tâm xác nhận lịch.
-            </p>
-            <div className="mt-5 flex flex-wrap gap-2.5">
-              {contact.tel && (
-                <a className="abc-primary crimson !px-5 !py-2.5" href={contact.tel}>
-                  <Ic name="phone" weight="fill" /> {contact.hotline}
-                </a>
-              )}
-              {contact.zalo && (
-                <a className="abc-secondary !px-5 !py-2.5" href={contact.zalo} target="_blank" rel="noopener">
-                  Nhắn Zalo học vụ
-                </a>
-              )}
+            <div className="flex items-center gap-3">
+              <span className="abc-finder-icon text-xl"><Ic name="phone" weight="fill" /></span>
+              <h3 className="abc-panel-title">{canSubmit ? 'Chưa gửi được biểu mẫu trực tuyến' : need === 'test' ? 'Liên hệ để đặt lịch kiểm tra' : 'Liên hệ để đăng ký tư vấn hoặc học thử'}</h3>
             </div>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+              {branchHotlines.length ? 'Gọi cơ sở bạn muốn học để được hỗ trợ đặt lịch.' : 'Gọi hoặc nhắn Zalo để được hỗ trợ đặt lịch.'}
+            </p>
+            {branchHotlines.length > 0 && (
+              <ul aria-label="Hotline các cơ sở" className="mt-4 divide-y divide-slate-200 rounded-lg border border-slate-200 text-sm">
+                {branchHotlines.map(({ id, name, phone, href }) => (
+                  <li key={id}>
+                    <a href={href} className="flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md px-3 py-2 hover:bg-blue-50">
+                      <span className="font-bold">{name}</span>
+                      <span className="flex items-center gap-1.5 whitespace-nowrap font-extrabold tabular-nums text-blue-700">
+                        <Ic name="phone" /> {phone}
+                      </span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {((!branchHotlines.length && contact.tel) || contact.zalo) && (
+              <div className="mt-4 flex flex-wrap gap-2.5">
+                {!branchHotlines.length && contact.tel && (
+                  <a className="abc-primary" href={contact.tel}><Ic name="phone" weight="fill" /> {contact.hotline}</a>
+                )}
+                {contact.zalo && (
+                  <a className="abc-secondary" href={contact.zalo} target="_blank" rel="noopener">Nhắn Zalo học vụ</a>
+                )}
+              </div>
+            )}
           </>
         )}
         {canSubmit && <button
           type="button"
-          className="mt-6 cursor-pointer text-xs font-extrabold text-[#0b1f47] underline underline-offset-4"
+          className="mt-6 cursor-pointer text-xs font-extrabold text-[var(--abc-ink)] underline underline-offset-4"
           onClick={() => setDone(null)}
         >
           ← Điền phiếu đăng ký khác
@@ -247,18 +247,10 @@ function LeadForm({ data, selection, saveLocal, contact }) {
     <form
       onSubmit={submit}
       noValidate
-      className="overflow-hidden rounded-2xl border border-slate-200 bg-white text-[#0f2143] shadow-[0_18px_40px_-20px_rgba(11,31,71,0.2)]"
+      className="abc-card overflow-hidden"
     >
-      <div className="border-b border-slate-200 bg-[#0b1f47] px-6 py-5 text-white">
-        <span className="inline-block rounded bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#0b1f47]">
-          Miễn phí 100%
-        </span>
-        <h3 className="mt-2 text-xl font-extrabold tracking-tight">
-          Phiếu đăng ký Kiểm tra trình độ & Tư vấn lộ trình
-        </h3>
-        <p className="mt-1 text-xs text-slate-300">
-          Nhận kết quả đánh giá 4 kỹ năng, lộ trình học chi tiết và bảng báo phí chính thức ngay trong ngày.
-        </p>
+      <div className="border-b border-slate-200 px-6 py-5">
+        <h3 className="abc-panel-title">Đăng ký tư vấn</h3>
       </div>
 
       <div className="p-6 md:p-7">
@@ -272,7 +264,7 @@ function LeadForm({ data, selection, saveLocal, contact }) {
               onClick={() => setNeed(k)}
               className={`cursor-pointer rounded-lg border px-3 py-2 text-left text-xs font-extrabold leading-snug transition ${
                 need === k
-                  ? 'border-[#d92d20] bg-[#fff5f4] text-[#b91c1c]'
+                  ? 'border-[var(--abc-brand)] bg-[var(--abc-soft)] text-[var(--abc-brand-hover)]'
                   : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-white'
               }`}
             >
@@ -282,10 +274,10 @@ function LeadForm({ data, selection, saveLocal, contact }) {
         </div>
 
         <div className="grid gap-x-3 sm:grid-cols-2">
-          <Fld label="Họ và tên học viên / phụ huynh *">
+          <Fld label="Họ và tên *">
             <input className={INP} name="name" required maxLength={100} autoComplete="name" placeholder="Ví dụ: Nguyễn Minh Khôi" />
           </Fld>
-          <Fld label="Số điện thoại liên hệ (Zalo) *">
+          <Fld label="Số điện thoại *">
             <input
               className={INP}
               name="phone"
@@ -300,7 +292,7 @@ function LeadForm({ data, selection, saveLocal, contact }) {
         </div>
 
         <div className="grid gap-x-3 sm:grid-cols-2">
-          <Fld label="Khóa học đang quan tâm">
+          <Fld label="Khóa học quan tâm">
             <select className={INP} value={course} onChange={(e) => setCourse(e.target.value)}>
               <option value="">Chưa rõ – cần kiểm tra đầu vào</option>
               {data.courses.map((c) => (
@@ -310,7 +302,7 @@ function LeadForm({ data, selection, saveLocal, contact }) {
               ))}
             </select>
           </Fld>
-          <Fld label="Cơ sở đăng ký kiểm tra / học thử *">
+          <Fld label="Cơ sở *">
             <select className={INP} required value={branch} onChange={(e) => setBranch(e.target.value)}>
               <option value="">-- Chọn cơ sở gần bạn --</option>
               {data.branches.map((b) => (
@@ -323,16 +315,17 @@ function LeadForm({ data, selection, saveLocal, contact }) {
         </div>
 
         {selection.classCode && (
-          <p className="mb-3.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-[#0b1f47]">
+          <p className="mb-3.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-[var(--abc-ink)]">
             Đang chọn tư vấn mã lớp: <b>{selection.classCode}</b>
           </p>
         )}
 
-        <Fld label="Mục tiêu điểm số hoặc khung giờ thuận tiện nghe máy">
+        <Fld label="Ghi chú">
           <input
             className={INP}
             name="note"
             maxLength={500}
+            defaultValue={selection.note || ''}
             placeholder="Ví dụ: Cần đạt IELTS 6.5 xét tuyển ĐH; gọi sau 17h30"
           />
         </Fld>
@@ -351,12 +344,12 @@ function LeadForm({ data, selection, saveLocal, contact }) {
           </p>
         )}
 
-        <button className="abc-primary crimson w-full !py-3.5 text-sm" type="submit" disabled={busy}>
+        <button className="abc-primary w-full !py-3.5 text-sm" type="submit" disabled={busy}>
           {busy ? (
             'Đang gửi hồ sơ…'
           ) : (
             <>
-              Gửi đăng ký nhận lịch kiểm tra miễn phí <Ic name="arrow-right" />
+              Gửi đăng ký <Ic name="arrow-right" />
             </>
           )}
         </button>
@@ -541,8 +534,9 @@ const FAQ_LIST = (cfg) => [
   ],
 ];
 
-export function Landing({ data, user, onRegister, saveLocal, internal }) {
+export function Landing({ data, user, onRegister, saveLocal, internal, onPlacementTest }) {
   const [menu, setMenu] = useState(false);
+  const menuToggle = useRef(null);
   const [selection, setSelection] = useState({ key: 0 });
   const [mapBranch, setMapBranch] = useState('');
 
@@ -564,10 +558,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
   const [classBranchFilter, setClassBranchFilter] = useState('');
   const [classCourseFilter, setClassCourseFilter] = useState('');
 
-  // Slide ảnh lớp học ở Hero & Hồ sơ giảng viên đang chọn
-  const [activeSlide, setActiveSlide] = useState(1);
-  const [pauseSlide, setPauseSlide] = useState(false);
-  const [selectedTeacherIdx, setSelectedTeacherIdx] = useState(1);
+  const [selectedTeacherIdx, setSelectedTeacherIdx] = useState(0);
   const [zoomTeacher, setZoomTeacher] = useState(null);
 
   const scrolled = useScrolled(16);
@@ -575,9 +566,8 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
   useJsonLd(data, contact);
 
   const open = data.classes;
-  const featuredTeachers = data.teachers.some((t) => t.photo)
-    ? data.teachers.filter((t) => t.photo)
-    : data.teachers;
+  const featuredTeachers = data.teachers.filter((teacher) => typeof teacher.photo === 'string' && teacher.photo.trim());
+  const teacherById = new Map(data.teachers.map((teacher) => [teacher.id, teacher]));
 
   useEffect(() => {
     if (!selectedCourseId && data.courses[0]?.id) {
@@ -586,12 +576,20 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
   }, [data.courses, selectedCourseId]);
 
   useEffect(() => {
-    if (featuredTeachers.length <= 1 || pauseSlide) return undefined;
-    const timer = setInterval(() => {
-      setActiveSlide((i) => (i + 1) % featuredTeachers.length);
-    }, 5200);
-    return () => clearInterval(timer);
-  }, [featuredTeachers.length, pauseSlide]);
+    const section = window.location.hash.slice(1);
+    if (section && !section.startsWith('/')) document.getElementById(section)?.scrollIntoView();
+  }, []);
+
+  useEffect(() => {
+    if (!menu) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      setMenu(false);
+      menuToggle.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menu]);
 
   useEffect(() => {
     if (!zoomTeacher) return undefined;
@@ -605,26 +603,31 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
   const today = U.today();
   const consult = (o = {}) => {
     setSelection((s) => ({ key: s.key + 1, ...o }));
-    scrollTo('tu-van');
+    scrollTo('dang-ky');
   };
   const openReg = (o = {}) => {
     if (onRegister) onRegister(o);
-    else consult(o);
+    else consult({ need: 'trial', ...o });
   };
   const jump = (id) => (e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     setMenu(false);
+    if (window.location.hash !== `#${id}`) window.history.pushState(null, '', `#${id}`);
     scrollTo(id);
   };
 
   const hasProof = SITE.testimonials.length > 0;
   const nav = [
-    ['khoa-hoc', 'Chương trình học'],
+    ['khoa-hoc', 'Khóa học'],
     ['lop-mo', 'Lịch khai giảng'],
     ['giang-vien', 'Giảng viên'],
-    ...(SITE.results.length || hasProof ? [['ket-qua', 'Bảng vàng']] : []),
     ['chi-nhanh', 'Cơ sở'],
-  ];
+  ].filter(([id]) => id !== 'giang-vien' || featuredTeachers.length > 0);
+  const beginPlacementTest = (courseId = '', branchId = '') => {
+    if (onPlacementTest) onPlacementTest({ courseId, branchId });
+    else consult({ need: 'test', course: find(data.courses, courseId).name, branch: find(data.branches, branchId).name });
+  };
 
   // Xử lý thanh công cụ Tra cứu nhanh Lộ trình & Học phí
   const handleQuickFinder = (e) => {
@@ -656,11 +659,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
     }
 
     if (finderAction === 'test') {
-      consult({
-        need: 'test',
-        course: chosenCourse.name || '',
-        branch: chosenBranch.name || '',
-      });
+      beginPlacementTest(finderCourseId, finderBranchId);
       return;
     }
 
@@ -672,11 +671,6 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
     scrollTo('khoa-hoc');
   };
 
-  // Dữ liệu Hero Teacher
-  const slideIdx = activeSlide % Math.max(1, featuredTeachers.length);
-  const heroTeacher = featuredTeachers[slideIdx] || featuredTeachers[0];
-  const heroMeta = (heroTeacher && TEACHER_DETAILS[heroTeacher.photo]) || {};
-
   // Dữ liệu Khóa học đang chọn trong Master-Detail
   const activeCourse = find(data.courses, selectedCourseId).id
     ? find(data.courses, selectedCourseId)
@@ -687,8 +681,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
   const roundFee = (fee, sessions = 24) => Math.round((fee || 0) / sessions / 1000) * 1000;
   const activePerSession = roundFee(activeCourse.fee, activeCourse.sessions || 24);
   const activeMinDeposit = Math.ceil((activeCourse.fee || 0) * CFG.minPaidPct);
-  const activeLeadTeacher =
-    featuredTeachers.find((t) => t.photo === activeProfile.teacherPhoto) || featuredTeachers[0];
+  const activeLeadTeacher = featuredTeachers.find((teacher) => teacher.photo === activeProfile.teacherPhoto);
 
   // Dữ liệu Bảng lịch khai giảng đã lọc
   const filteredOpen = open.filter(
@@ -696,6 +689,10 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
       (!classBranchFilter || c.branchId === classBranchFilter) &&
       (!classCourseFilter || c.courseId === classCourseFilter),
   );
+  const showScheduleTeachers = filteredOpen.some((cls) => teacherById.has(cls.teacherId));
+  const scheduleColumns = showScheduleTeachers
+    ? 'lg:grid-cols-[1.35fr_1.3fr_1.15fr_0.85fr_165px]'
+    : 'lg:grid-cols-[1.35fr_1.6fr_1fr_165px]';
 
   // Dữ liệu Hồ sơ Giảng viên đang xem
   const safeTeacherIdx = selectedTeacherIdx % Math.max(1, featuredTeachers.length);
@@ -703,418 +700,118 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
   const spotlightMeta = (spotlightTeacher && TEACHER_DETAILS[spotlightTeacher.photo]) || {};
 
   const branchOnMap = find(data.branches, mapBranch).id ? find(data.branches, mapBranch) : data.branches[0];
+  const { branchHotlines } = contact;
   const faqs = FAQ_LIST(CFG);
 
   return (
-    <div className="abc-public overflow-x-clip pb-16 md:pb-0">
-      <ScrollProgress />
-      <div className="hidden md:block">
-        <BackToTop />
-      </div>
+    <div className="abc-public abc-landing">
 
-      {/* TẦNG 1: THANH TIỆN ÍCH HỌC VỤ TRÊN CÙNG (CHUẨN WEBSITE HỌC VIỆN THỰC TẾ) */}
-      <div className="abc-topbar">
-        <div className="abc-wrap flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5 py-2">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-            <span className="inline-flex items-center gap-1.5 font-semibold">
-              <Ic name="location-dot" weight="fill" className="text-amber-400" />
-              <span>
-                Hệ thống {data.branches.length} cơ sở {SITE.city}:{' '}
-                <strong className="font-bold text-white">
-                  {data.branches.map((b) => b.name.replace(/^Cơ sở\s+/i, '')).join(' · ')}
-                </strong>
-              </span>
-            </span>
-            <span className="hidden items-center gap-1.5 text-slate-300 sm:inline-flex">
-              <Ic name="clock" />
-              <span>{SITE.hours}</span>
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 font-bold">
-            {contact.tel && (
-              <a href={contact.tel} className="inline-flex items-center gap-1.5 text-amber-300 no-underline hover:text-white">
-                <Ic name="phone" weight="fill" />
-                <span>Hotline: {contact.hotline}</span>
-              </a>
-            )}
-            {internal && (
-              <a
-                href={user ? '#/app/dashboard' : '#/login'}
-                className="inline-flex items-center gap-1.5 rounded-md bg-amber-400 px-2.5 py-1 text-xs font-extrabold text-[#0b1f47] no-underline shadow-xs transition hover:bg-amber-300"
-              >
-                <Ic name={user ? 'arrow-right' : 'users-gear'} weight="fill" />
-                <span>{user ? 'Vào Quản trị' : 'Đăng nhập Nội bộ / GV'}</span>
-              </a>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* TẦNG 2: HEADER ĐIỀU HƯỚNG CHÍNH NỀN TRẮNG SẮC NÉT */}
+      <a className="abc-skip-link" href="#noi-dung">Đến nội dung chính</a>
       <header className={`abc-header ${scrolled ? 'scrolled' : ''}`}>
         <div className="abc-wrap">
-          <div className="flex min-h-[70px] items-center justify-between gap-3">
+          <div className="abc-header-row">
             <Logo />
-
-            <nav aria-label="Điều hướng chính" className="hidden items-center lg:flex">
-              {nav.map(([id, label]) => (
-                <a key={id} href={`#${id}`} onClick={jump(id)} className="abc-navlink">
-                  {label}
-                </a>
-              ))}
+            <nav aria-label="Điều hướng chính" className="abc-desktop-nav">
+              {nav.map(([id, label]) => <a key={id} href={`#${id}`} onClick={jump(id)} className="abc-navlink">{label}</a>)}
             </nav>
-
-            <div className="flex shrink-0 items-center gap-2">
-              {internal && (
-                <a
-                  href={user ? '#/app/dashboard' : '#/login'}
-                  className="hidden items-center gap-1.5 rounded-[0.65rem] border border-[#0b1f47]/25 bg-[#f1f5fb] px-3 py-2 text-xs font-extrabold text-[#0b1f47] no-underline transition hover:border-[#0b1f47] hover:bg-[#0b1f47] hover:text-white md:inline-flex"
-                >
-                  <Ic name="users-gear" weight="fill" />
-                  <span>{user ? 'Quản trị' : 'Nội bộ / GV'}</span>
-                </a>
-              )}
+            <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+              <a href="#/nop-hoc-phi" className="abc-secondary abc-portal-link">
+                <span className="hidden shrink-0 sm:inline-flex"><Ic name="user-graduate" /></span>
+                <span><span className="whitespace-nowrap">Cổng học viên/</span><wbr /><span className="whitespace-nowrap">phụ huynh</span></span>
+              </a>
+              {internal && <a href={user ? '#/app/dashboard' : '#/login'} className="abc-secondary abc-internal-link">{user ? 'Quản trị' : 'Nội bộ / GV'}</a>}
               <button
+                ref={menuToggle}
                 type="button"
-                className="abc-primary crimson hidden !px-4 !py-2 text-xs sm:inline-flex"
-                onClick={() => openReg()}
-              >
-                <span>Đăng ký học thử 0đ</span>
-              </button>
-              <button
-                type="button"
-                className="abc-secondary !px-3 !py-2 lg:hidden"
-                aria-label="Mở danh mục"
+                className="abc-secondary abc-menu-toggle"
+                aria-label={menu ? 'Đóng menu' : 'Mở menu'}
                 aria-expanded={menu}
+                aria-controls="abc-mobile-menu"
                 onClick={() => setMenu(!menu)}
-              >
-                <Ic name={menu ? 'xmark' : 'bars'} />
-              </button>
+              ><Ic name={menu ? 'xmark' : 'bars'} className="text-xl" /></button>
             </div>
           </div>
-
-          {menu && (
-            <nav
-              className="mb-3 grid gap-1.5 rounded-xl border border-slate-200 bg-white p-3 shadow-lg lg:hidden"
-              aria-label="Điều hướng di động"
-            >
-              {nav.map(([id, label]) => (
-                <a
-                  key={id}
-                  className="rounded-lg px-3.5 py-2.5 text-sm font-bold text-[#0b1f47] no-underline hover:bg-slate-100"
-                  href={`#${id}`}
-                  onClick={jump(id)}
-                >
-                  {label}
-                </a>
-              ))}
-              {internal && (
-                <a
-                  className="flex items-center gap-2 rounded-lg border border-[#0b1f47] bg-[#0b1f47] px-3.5 py-2.5 text-sm font-extrabold text-white no-underline"
-                  href={user ? '#/app/dashboard' : '#/login'}
-                  onClick={() => setMenu(false)}
-                >
-                  <Ic name="users-gear" weight="fill" className="text-amber-300" />
-                  <span>{user ? 'Vào hệ thống quản trị' : 'Đăng nhập Nội bộ (Quản lý · NV · GV)'}</span>
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setMenu(false);
-                  openReg();
-                }}
-                className="abc-primary crimson mt-1 !py-2.5 text-xs"
-              >
-                Đăng ký học thử & Xem học phí
-              </button>
-            </nav>
-          )}
+          <nav id="abc-mobile-menu" className="abc-mobile-nav" aria-label="Điều hướng di động" hidden={!menu}>
+            {nav.map(([id, label]) => <a key={id} href={`#${id}`} onClick={jump(id)}>{label}</a>)}
+            {internal && <a href={user ? '#/app/dashboard' : '#/login'}>{user ? 'Vào hệ thống quản trị' : 'Đăng nhập nội bộ'}</a>}
+          </nav>
         </div>
       </header>
 
-      {/* BANNER TUYỂN SINH CHÍNH (OXFORD NAVY CAMPAIGN HERO + ẢNH LỚP HỌC THẬT) */}
-      <section className="abc-hero-banner relative overflow-hidden" id="ve-chung-toi">
-        <div className="abc-hero-grid" aria-hidden="true" />
-        <div className="abc-wrap relative z-10 grid items-center gap-10 pb-20 pt-10 md:pb-24 md:pt-14 lg:grid-cols-[1.12fr_0.88fr] lg:gap-12">
-          <div>
-            <div className="inline-flex flex-wrap items-center gap-2 rounded-md border border-white/18 bg-white/10 px-3 py-1.5 text-xs font-bold text-amber-300">
-              <span className="abc-live-dot size-2 rounded-full bg-emerald-400" />
-              <span>TUYỂN SINH KHÓA MỚI · KIỂM TRA ĐẦU VÀO 4 KỸ NĂNG & HỌC THỬ 0Đ</span>
-            </div>
-
-            <h1 className="abc-hero-title mt-5">
-              Hệ thống đào tạo Tiếng Anh Giao tiếp & Luyện thi IELTS chuẩn cam kết đầu ra
-            </h1>
-
-            <p className="mt-4 max-w-xl text-[15.5px] leading-relaxed text-slate-200 sm:text-base">
-              Lớp học tiêu chuẩn tối đa <strong className="font-extrabold text-white">{CFG.maxStudents} học viên</strong>, 100% giảng viên cơ hữu trình độ <strong className="font-extrabold text-amber-300">IELTS 8.0 – 8.5</strong> trực tiếp đứng lớp và sửa bài 1:1. Đăng ký trực tuyến trong 30 giây để nhận Mã học viên, xem lịch học 24 buổi và học phí niêm yết.
-            </p>
-
-            <ul className="mt-5 grid gap-2.5 text-sm font-semibold text-slate-100 sm:grid-cols-2">
-              <li className="flex items-center gap-2">
-                <Ic name="circle-check" weight="fill" className="text-emerald-400" />
-                <span>Cam kết chuẩn đầu ra CEFR & IELTS bằng văn bản</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <Ic name="circle-check" weight="fill" className="text-emerald-400" />
-                <span>Giữ chỗ online miễn phí {CFG.holdDays} ngày · Chia đợt học phí</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <Ic name="circle-check" weight="fill" className="text-emerald-400" />
-                <span>Chấm chữa Writing & sửa phát âm 1:1 hàng tuần</span>
-              </li>
-              <li className="flex items-center gap-2">
-                <Ic name="circle-check" weight="fill" className="text-emerald-400" />
-                <span>Học bù linh hoạt {CFG.maxMakeup} buổi · Bảo lưu đến {CFG.reserveMonths} tháng</span>
-              </li>
-            </ul>
-
-            <div className="mt-7 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                className="abc-primary crimson !px-6 !py-3.5 !text-[15px]"
-                onClick={() => openReg()}
-              >
-                <span>Đăng ký học thử & Xem học phí</span>
-                <Ic name="arrow-right" />
-              </button>
-              <a
-                href="#lop-mo"
-                onClick={jump('lop-mo')}
-                className="inline-flex items-center justify-center gap-2 rounded-[0.65rem] border border-white/30 bg-white/10 px-5 py-3.5 text-[15px] font-extrabold text-white no-underline transition hover:bg-white hover:text-[#0b1f47]"
-              >
-                <Ic name="calendar-days" />
-                <span>Xem bảng lịch khai giảng</span>
-              </a>
-            </div>
-
-            {/* Chỉ số kiểm chứng của hệ thống */}
-            <div className="mt-8 grid grid-cols-2 gap-4 border-t border-white/15 pt-6 sm:grid-cols-4">
-              <div>
-                <b className="abc-num block text-2xl font-extrabold text-amber-300 sm:text-[1.7rem]">98%</b>
-                <span className="mt-0.5 block text-xs text-slate-300">Đạt chuẩn đầu ra cam kết</span>
-              </div>
-              <div>
-                <b className="abc-num block text-2xl font-extrabold text-white sm:text-[1.7rem]">8.0–8.5</b>
-                <span className="mt-0.5 block text-xs text-slate-300">Chuẩn IELTS giảng viên</span>
-              </div>
-              <div>
-                <b className="abc-num block text-2xl font-extrabold text-white sm:text-[1.7rem]">≤ {CFG.maxStudents} HV</b>
-                <span className="mt-0.5 block text-xs text-slate-300">Sĩ số tiêu chuẩn mỗi lớp</span>
-              </div>
-              <div>
-                <b className="abc-num block text-2xl font-extrabold text-white sm:text-[1.7rem]">
-                  0{data.branches.length} cơ sở
-                </b>
-                <span className="mt-0.5 block text-xs text-slate-300">Trung tâm tại {SITE.city}</span>
-              </div>
-            </div>
+      <main id="noi-dung" tabIndex={-1}>
+      <section className="abc-hero-banner" id="ve-chung-toi">
+        <div className="abc-wrap abc-hero-layout">
+          <p className="abc-hero-location"><Ic name="location-dot" /> Trung tâm tiếng Anh tại {SITE.city}</p>
+          <h1 className="abc-hero-title"><span>Học tiếng Anh</span> <span>đúng trình độ</span></h1>
+          <p className="abc-hero-description">Tiếng Anh thiếu nhi, giao tiếp và luyện thi IELTS. Kiểm tra đầu vào miễn phí để tìm lớp phù hợp.</p>
+          <div className="abc-hero-actions">
+            <button type="button" className="abc-primary" onClick={() => beginPlacementTest()}>
+              Kiểm tra đầu vào <Ic name="arrow-right" />
+            </button>
+            <a className="abc-secondary" href="#khoa-hoc" onClick={jump('khoa-hoc')}>Xem khóa học</a>
           </div>
-
-          {/* Cột phải: Khung ảnh thực tế giảng viên trên bục giảng */}
-          <div
-            className="mx-auto w-full max-w-[465px]"
-            onMouseEnter={() => setPauseSlide(true)}
-            onMouseLeave={() => setPauseSlide(false)}
-          >
-            <div className="overflow-hidden rounded-2xl border border-white/20 bg-white p-2.5 text-[#0f2143] shadow-[0_24px_60px_-20px_rgba(0,0,0,0.55)]">
-              <div
-                onClick={() => heroTeacher?.photo && setZoomTeacher({ ...heroTeacher, meta: heroMeta })}
-                className="group relative aspect-[4/4.15] w-full cursor-zoom-in overflow-hidden rounded-xl bg-slate-200"
-              >
-                {featuredTeachers.filter((t) => t.photo || SITE.heroImage).map((t, idx) => (
-                  <img
-                    key={t.id}
-                    src={t.photo || SITE.heroImage}
-                    alt={`Thầy ${t.name} trực tiếp giảng dạy tại ABC English`}
-                    fetchPriority={idx === slideIdx ? 'high' : 'auto'}
-                    className={`absolute inset-0 size-full object-cover object-top transition-opacity duration-500 ${
-                      idx === slideIdx ? 'opacity-100' : 'pointer-events-none opacity-0'
-                    }`}
-                  />
-                ))}
-
-                <div className="absolute inset-x-3 top-3 flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-md bg-[#0b1f47]/88 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-xs">
-                    <span className="size-1.5 rounded-full bg-emerald-400" /> Giờ học thực tế tại trung tâm
-                  </span>
-                  {heroTeacher?.ielts && (
-                    <span className="rounded-md bg-amber-400 px-2.5 py-1 text-[11px] font-extrabold text-[#0b1f47] shadow-xs">
-                      IELTS {heroTeacher.ielts}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {heroTeacher && (
-                <div className="px-2 pb-1 pt-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <span className="block truncate text-[11px] font-extrabold uppercase tracking-wider text-[#d92d20]">
-                        {heroMeta.shortRole || heroTeacher.specialty}
-                      </span>
-                      <h2 className="mt-0.5 text-lg font-extrabold tracking-tight text-[#0b1f47]">
-                        Thầy {heroTeacher.name}
-                      </h2>
-                      <p className="truncate text-xs font-semibold text-slate-600">
-                        {heroTeacher.degree} · Chuyên đề: {heroMeta.topic || heroTeacher.specialty}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        aria-label="Giảng viên trước"
-                        onClick={() =>
-                          setActiveSlide((slideIdx - 1 + featuredTeachers.length) % featuredTeachers.length)
-                        }
-                        className="grid size-8 cursor-pointer place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition hover:border-[#0b1f47] hover:bg-[#0b1f47] hover:text-white"
-                      >
-                        <Ic name="arrow-left" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Giảng viên tiếp theo"
-                        onClick={() => setActiveSlide((slideIdx + 1) % featuredTeachers.length)}
-                        className="grid size-8 cursor-pointer place-items-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition hover:border-[#0b1f47] hover:bg-[#0b1f47] hover:text-white"
-                      >
-                        <Ic name="arrow-right" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Thanh chọn nhanh 5 thầy giáo thật */}
-                  <div className="mt-2.5 grid grid-cols-5 gap-1.5 border-t border-slate-100 pt-2.5">
-                    {featuredTeachers.map((t, idx) => {
-                      const givenName = t.name.trim().split(/\s+/).slice(-1)[0];
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => setActiveSlide(idx)}
-                          className={`cursor-pointer overflow-hidden rounded-lg border p-1 text-center transition ${
-                            idx === slideIdx
-                              ? 'border-[#d92d20] bg-[#fff5f4]'
-                              : 'border-slate-200 bg-white opacity-70 hover:opacity-100'
-                          }`}
-                        >
-                          <img
-                            src={t.photo}
-                            alt={t.name}
-                            className="aspect-[4/3.6] w-full rounded object-cover object-top"
-                          />
-                          <span className="mt-1 block truncate text-[10px] font-extrabold text-[#0b1f47]">
-                            Thầy {givenName}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          <ul className="abc-hero-facts" aria-label="Thông tin trung tâm">
+            {data.branches.length > 0 && <li><Ic name="location-dot" /> {data.branches.length} cơ sở</li>}
+            <li><Ic name="users" /> Tối đa {CFG.maxStudents} học viên/lớp</li>
+          </ul>
         </div>
       </section>
 
-      {/* THANH TRA CỨU NHANH LỘ TRÌNH, LỊCH KHAI GIẢNG & HỌC PHÍ (ĐẶT NỔI GIỮA BANNER VÀ THÂN TRANG) */}
-      <section aria-label="Tra cứu nhanh khóa học và lịch khai giảng" className="relative z-20 -mt-11 mb-4">
-        <div className="abc-wrap">
-          <form
-            onSubmit={handleQuickFinder}
-            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_20px_45px_-22px_rgba(11,31,71,0.28)] md:p-6"
-          >
-            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-extrabold text-[#0b1f47]">
-                <span className="grid size-7 place-items-center rounded-md bg-[#fff1f0] text-[#d92d20]">
-                  <Ic name="sliders" weight="bold" />
-                </span>
-                <span>Tra cứu nhanh Lộ trình học, Lịch khai giảng & Học phí niêm yết</span>
-              </div>
-              <span className="text-xs font-semibold text-slate-500">
-                Chọn mục tiêu học tập để xem ngay giáo trình 24 buổi hoặc đăng ký giữ chỗ 0đ
-              </span>
+      <div className="abc-wrap abc-finder-section">
+          <form onSubmit={handleQuickFinder} className="abc-card abc-finder" aria-labelledby="abc-finder-title">
+            <div className="abc-finder-heading">
+              <span className="abc-finder-icon"><Ic name="sliders" className="text-xl" /></span>
+              <h2 id="abc-finder-title">Tra cứu khóa học</h2>
             </div>
-
-            <div className="grid items-end gap-3 md:grid-cols-[1.25fr_1fr_1.1fr_auto]">
-              <label className="block">
-                <span className="mb-1 block text-xs font-bold text-slate-600">1. Chương trình / Mục tiêu học tập</span>
-                <select
-                  value={finderCourseId}
-                  onChange={(e) => setFinderCourseId(e.target.value)}
-                  className={INP}
-                >
-                  <option value="">Tất cả {data.courses.length} chương trình đào tạo</option>
-                  {data.courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} — {vnd(c.fee)} / {c.sessions} buổi
-                    </option>
-                  ))}
+            <div className="abc-finder-fields">
+              <label>
+                <span>Chương trình học</span>
+                <select value={finderCourseId} onChange={(e) => setFinderCourseId(e.target.value)} className={INP}>
+                  <option value="">Tất cả chương trình</option>
+                  {data.courses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </label>
-
-              <label className="block">
-                <span className="mb-1 block text-xs font-bold text-slate-600">2. Cơ sở theo học</span>
-                <select
-                  value={finderBranchId}
-                  onChange={(e) => setFinderBranchId(e.target.value)}
-                  className={INP}
-                >
-                  <option value="">Tất cả cơ sở tại {SITE.city}</option>
-                  {data.branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
+              <label>
+                <span>Cơ sở</span>
+                <select value={finderBranchId} onChange={(e) => setFinderBranchId(e.target.value)} className={INP}>
+                  <option value="">Tất cả cơ sở</option>
+                  {data.branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
               </label>
-
-              <label className="block">
-                <span className="mb-1 block text-xs font-bold text-slate-600">3. Thông tin bạn muốn xem ngay</span>
-                <select
-                  value={finderAction}
-                  onChange={(e) => setFinderAction(e.target.value)}
-                  className={INP}
-                >
-                  <option value="syllabus">Xem chi tiết giáo trình 24 buổi & Học phí</option>
-                  <option value="schedule">Xem lịch khai giảng & Chỗ trống hiện tại</option>
-                  <option value="register">Đăng ký học thử & Giữ chỗ online (30 giây)</option>
-                  <option value="test">Đặt lịch kiểm tra trình độ đầu vào 0đ</option>
+              <label>
+                <span>Bạn muốn</span>
+                <select value={finderAction} onChange={(e) => setFinderAction(e.target.value)} className={INP}>
+                  <option value="syllabus">Xem khóa học và học phí</option>
+                  <option value="schedule">Xem lịch khai giảng</option>
+                  <option value="register">Đăng ký học thử</option>
+                  <option value="test">{onPlacementTest ? 'Kiểm tra đầu vào online' : 'Đặt lịch kiểm tra đầu vào'}</option>
                 </select>
               </label>
-
-              <button type="submit" className="abc-primary crimson h-[42px] !px-6 text-sm">
-                <span>Tra cứu ngay</span>
-                <Ic name="arrow-right" />
-              </button>
+              <button type="submit" className="abc-primary">Tra cứu <Ic name="arrow-right" /></button>
             </div>
           </form>
-        </div>
-      </section>
+      </div>
 
-      {/* PHẦN 1: CHƯƠNG TRÌNH ĐÀO TẠO & GIÁO TRÌNH CHI TIẾT 24 BUỔI (MASTER - DETAIL PROSPECTUS) */}
-      <section id="khoa-hoc" className="abc-section">
+      <section id="khoa-hoc" className="abc-section" tabIndex={-1}>
         <div className="abc-wrap">
           <SectionHeader
-            eyebrow="Chương trình đào tạo chuẩn hóa"
-            title="Lộ trình 6 cấp độ từ Mất gốc đến IELTS — Công khai giáo trình & học phí"
-            desc="Bấm chọn từng chương trình ở cột bên trái để xem đối tượng phù hợp, nội dung 3 chặng học tập (24 buổi), giảng viên phụ trách và mức học phí niêm yết."
+            title="Chương trình học"
             action={
               <button
                 type="button"
                 onClick={() => setShowAllFeeTable((v) => !v)}
+                aria-expanded={showAllFeeTable}
                 className="abc-secondary !px-4 !py-2.5 text-xs"
               >
                 <Ic name="list-check" />
-                <span>{showAllFeeTable ? 'Ẩn bảng so sánh tổng hợp' : 'Xem bảng tổng hợp học phí 6 khóa'}</span>
+                <span>{showAllFeeTable ? 'Ẩn bảng học phí' : 'So sánh học phí'}</span>
               </button>
             }
           />
 
           {/* Bảng so sánh tổng hợp nhanh 6 khóa khi phụ huynh/học viên bấm mở */}
           {showAllFeeTable && (
-            <div className="mb-7 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50/70">
+            <div className="abc-table-scroll mb-7">
               <table className="abc-schedule-table w-full text-left text-sm">
                 <thead>
                   <tr>
@@ -1129,20 +826,15 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                 </thead>
                 <tbody className="bg-white">
                   {data.courses.map((c) => {
-                    const p = COURSE_PROFILES[String(c.code || '').toUpperCase()] || COURSE_PROFILES.A1;
-                    const per = roundFee(c.fee, c.sessions || 24);
+                    const profile = COURSE_PROFILES[String(c.code || '').toUpperCase()] || COURSE_PROFILES.A1;
                     return (
                       <tr key={c.id}>
-                        <td>
-                          <span className="whitespace-nowrap rounded bg-[#0b1f47] px-2.5 py-1 text-xs font-extrabold text-white">
-                            {c.code}
-                          </span>
-                        </td>
-                        <td className="font-extrabold text-[#0b1f47]">{c.name}</td>
-                        <td className="text-xs font-medium text-slate-700">{p.audience}</td>
-                        <td className="whitespace-nowrap text-xs font-bold text-slate-700">{c.sessions} buổi</td>
-                        <td className="abc-num whitespace-nowrap font-extrabold text-[#d92d20]">{vnd(c.fee)}</td>
-                        <td className="whitespace-nowrap text-xs font-semibold text-slate-600">~{vnd(per)}/buổi</td>
+                        <td className="whitespace-nowrap font-bold">{c.code}</td>
+                        <td className="font-bold">{c.name}</td>
+                        <td className="text-slate-600">{profile.audience}</td>
+                        <td className="whitespace-nowrap">{c.sessions} buổi</td>
+                        <td className="abc-num whitespace-nowrap text-blue-700">{vnd(c.fee)}</td>
+                        <td className="whitespace-nowrap text-slate-600">~{vnd(roundFee(c.fee, c.sessions || 24))}/buổi</td>
                         <td className="text-right">
                           <button
                             type="button"
@@ -1150,9 +842,9 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                               setSelectedCourseId(c.id);
                               openReg({ courseId: c.id, course: c.name });
                             }}
-                            className="abc-primary !px-3.5 !py-1.5 text-xs"
+                            className="abc-secondary whitespace-nowrap"
                           >
-                            Học thử →
+                            Học thử
                           </button>
                         </td>
                       </tr>
@@ -1164,191 +856,91 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
           )}
 
           {/* Khung Master–Detail: Cột trái chọn cấp độ · Cột phải Hồ sơ học thuật chi tiết của khóa */}
-          <div className="grid items-start gap-6 lg:grid-cols-[350px_1fr]">
-            {/* Cột trái: Danh mục 6 lộ trình đào tạo */}
-            <div className="rounded-2xl border border-slate-200 bg-[#f8fafd] p-3">
-              <p className="px-2.5 pb-2.5 pt-1 text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                Chọn cấp độ đào tạo ({data.courses.length} khóa)
-              </p>
-              <div className="space-y-1.5" role="tablist" aria-label="Danh sách chương trình học">
-                {data.courses.map((c, idx) => {
+          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(15rem,0.38fr)_minmax(0,1fr)]">
+            {data.courses.length > 0 && <label className="grid gap-1.5 text-sm font-bold lg:hidden">
+              Chọn chương trình
+              <select className={INP} value={activeCourse.id} onChange={(event) => setSelectedCourseId(event.target.value)}>
+                {data.courses.map((course) => <option key={course.id} value={course.id}>{course.name}</option>)}
+              </select>
+            </label>}
+            {data.courses.length > 0 && <div className="hidden rounded-2xl border border-slate-200 bg-[var(--abc-soft)] p-3 lg:block">
+              <p className="px-2.5 pb-2.5 pt-1 text-sm font-extrabold text-slate-700">Chọn chương trình</p>
+              <div className="space-y-1.5" role="group" aria-label="Danh sách chương trình học">
+                {data.courses.map((c) => {
                   const isSelected = c.id === activeCourse.id;
-                  const p = COURSE_PROFILES[String(c.code || '').toUpperCase()] || COURSE_PROFILES.A1;
-                  const openCount = open.filter((cl) => cl.courseId === c.id && cl.seats > 0).length;
                   return (
                     <button
                       key={c.id}
                       type="button"
-                      role="tab"
-                      aria-selected={isSelected}
+                      aria-pressed={isSelected}
                       onClick={() => setSelectedCourseId(c.id)}
-                      className={`relative flex w-full cursor-pointer flex-col rounded-xl border p-3.5 text-left transition ${
-                        isSelected
-                          ? 'border-[#0b1f47] bg-[#0b1f47] text-white shadow-md'
-                          : 'border-slate-200/90 bg-white text-[#0f2143] hover:border-slate-300 hover:bg-slate-50'
-                      }`}
+                      className="abc-course-option"
                     >
-                      {isSelected && (
-                        <span className="absolute inset-y-2.5 left-0 w-1 rounded-r bg-[#d92d20]" aria-hidden="true" />
-                      )}
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`text-[10px] font-extrabold uppercase tracking-wider ${
-                            isSelected ? 'text-amber-300' : 'text-[#d92d20]'
-                          }`}
-                        >
-                          Lộ trình 0{idx + 1} · Mã {c.code}
-                        </span>
-                        {openCount > 0 ? (
-                          <span
-                            className={`rounded px-2 py-0.5 text-[10px] font-extrabold ${
-                              isSelected ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-50 text-emerald-700'
-                            }`}
-                          >
-                            ● {openCount} lớp đang mở
-                          </span>
-                        ) : (
-                          <span
-                            className={`text-[10px] font-semibold ${
-                              isSelected ? 'text-slate-300' : 'text-slate-400'
-                            }`}
-                          >
-                            Sắp mở lịch mới
-                          </span>
-                        )}
-                      </div>
-                      <b className="mt-1 text-[15px] font-extrabold leading-snug">{c.name}</b>
-                      <div
-                        className={`mt-1.5 flex items-center justify-between text-xs ${
-                          isSelected ? 'text-slate-300' : 'text-slate-500'
-                        }`}
-                      >
-                        <span className="truncate pr-2">{p.audience}</span>
-                        <b className={`abc-num shrink-0 ${isSelected ? 'text-white' : 'text-[#0b1f47]'}`}>
-                          {vnd(c.fee)}
-                        </b>
-                      </div>
+                      <span>{c.name}</span>
+                      <Icon name="arrow-right" />
                     </button>
                   );
                 })}
               </div>
-            </div>
+            </div>}
 
             {/* Cột phải: Nội dung chi tiết giáo trình 24 buổi, chuẩn đầu ra & học phí của khóa đang chọn */}
             {activeCourse.id && (
-              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_14px_36px_-18px_rgba(11,31,71,0.14)]">
-                {/* Đầu bản mô tả khóa học */}
-                <div className="border-b border-slate-200 bg-gradient-to-r from-[#0b1f47] to-[#132f69] p-6 text-white sm:p-8">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded bg-amber-400 px-2.5 py-1 text-xs font-extrabold text-[#0b1f47]">
-                        MÃ KHÓA: {activeCourse.code}
-                      </span>
-                      <span className="rounded border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-bold text-white">
-                        {activeCourse.sessions} buổi tiêu chuẩn (2–3 buổi/tuần)
-                      </span>
-                      <span className="rounded border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-bold text-white">
-                        Sĩ số ≤ {CFG.maxStudents} học viên
-                      </span>
-                    </div>
-                    {activeOpenClasses.length > 0 && (
-                      <span className="rounded-full bg-emerald-400/20 px-3 py-1 text-xs font-extrabold text-emerald-300">
-                        ● Đang mở ghi danh {activeOpenClasses.length} lớp
-                      </span>
-                    )}
-                  </div>
-
-                  <h3 className="mt-4 text-2xl font-extrabold tracking-tight sm:text-3xl">{activeCourse.name}</h3>
-                  <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-200">{activeCourse.desc}</p>
-
-                  <div className="mt-5 grid gap-3 rounded-xl border border-white/15 bg-white/8 p-4 text-xs sm:grid-cols-2">
+              <div className="abc-card min-w-0 overflow-hidden">
+                <div className="border-b border-slate-200 bg-[var(--abc-soft)] p-5 sm:p-8">
+                  <p className="text-sm font-bold text-blue-700">{activeCourse.code} · {activeCourse.sessions} buổi</p>
+                  <h3 className="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">{activeCourse.name}</h3>
+                  <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">{activeCourse.desc}</p>
+                  <dl className="mt-5 grid gap-3 border-t border-slate-200 pt-4 text-sm sm:grid-cols-2">
                     <div>
-                      <span className="block font-bold uppercase tracking-wider text-slate-300">
-                        Đối tượng & Trình độ đầu vào
-                      </span>
-                      <p className="mt-1 font-semibold leading-relaxed text-white">
-                        {activeProfile.audience} — {activeProfile.entry}
-                      </p>
+                      <dt className="font-extrabold">Đầu vào</dt>
+                      <dd className="mt-1 text-slate-600">{activeProfile.audience} · {activeProfile.entry}</dd>
                     </div>
-                    <div className="border-t border-white/15 pt-3 sm:border-l sm:border-t-0 sm:pl-4 sm:pt-0">
-                      <span className="block font-bold uppercase tracking-wider text-amber-300">
-                        Chuẩn đầu ra cam kết sau 24 buổi
-                      </span>
-                      <p className="mt-1 font-bold leading-relaxed text-white">{activeProfile.outcome}</p>
+                    <div>
+                      <dt className="font-extrabold">Mục tiêu đầu ra</dt>
+                      <dd className="mt-1 text-slate-600">{activeProfile.outcome}</dd>
                     </div>
-                  </div>
+                  </dl>
                 </div>
 
                 {/* Thân bản mô tả: Giáo trình 3 chặng 24 buổi — Dàn hàng ngang thoáng, chữ to rõ dễ đọc */}
-                <div className="p-6 sm:p-8">
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-[#f4f7fc] px-4 py-3">
-                    <h4 className="flex items-center gap-2 text-[16px] font-extrabold text-[#0b1f47]">
-                      <Ic name="book-open" weight="fill" className="text-[#d92d20]" />
-                      <span>Cấu trúc chương trình đào tạo chi tiết ({activeCourse.sessions} buổi)</span>
+                <div className="p-5 sm:p-8">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="flex items-center gap-2 text-[16px] font-extrabold text-[var(--abc-ink)]">
+                      <Ic name="book-open" weight="fill" className="text-[var(--abc-brand)]" />
+                      <span>Giáo trình</span>
                     </h4>
                     <span className="text-xs font-semibold text-slate-700">
-                      Học liệu: <strong className="font-extrabold text-[#0b1f47]">{activeProfile.textbook}</strong>
+                      Học liệu: <strong className="font-extrabold text-[var(--abc-ink)]">{activeProfile.textbook}</strong>
                     </span>
                   </div>
 
-                  {/* 3 chặng lộ trình trải rộng toàn chiều ngang, chữ sắc nét 14–16px */}
-                  <div className="mt-4 space-y-3">
-                    {activeProfile.stages.map(([stageLabel, stageTitle, stageDesc], sIdx) => {
-                      const stageTheme = [
-                        {
-                          border: 'border-l-[#2563eb]',
-                          badge: 'bg-blue-600 text-white',
-                          phase: 'Giai đoạn Nền tảng',
-                        },
-                        {
-                          border: 'border-l-[#0b1f47]',
-                          badge: 'bg-[#0b1f47] text-white',
-                          phase: 'Giai đoạn Tăng tốc',
-                        },
-                        {
-                          border: 'border-l-[#059669]',
-                          badge: 'bg-emerald-700 text-white',
-                          phase: 'Thực chiến & Đầu ra',
-                        },
-                      ][sIdx % 3];
-                      return (
-                        <div
-                          key={stageLabel}
-                          className={`grid gap-3 rounded-xl border border-slate-200 border-l-4 ${stageTheme.border} bg-white p-4 shadow-2xs transition hover:border-slate-300 sm:grid-cols-[165px_1fr] sm:items-start sm:gap-5 sm:p-5`}
-                        >
-                          <div>
-                            <span
-                              className={`inline-block whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wide ${stageTheme.badge}`}
-                            >
-                              {stageLabel}
-                            </span>
-                            <span className="mt-1.5 block text-xs font-bold text-slate-500">{stageTheme.phase}</span>
-                          </div>
-                          <div>
-                            <h5 className="text-[16px] font-extrabold leading-snug text-[#0b1f47]">{stageTitle}</h5>
-                            <p className="mt-1.5 text-[14px] leading-relaxed text-slate-700">{stageDesc}</p>
-                          </div>
+                  <ol className="mt-4 divide-y divide-slate-200">
+                    {activeProfile.stages.map(([stageLabel, stageTitle, stageDesc]) => (
+                      <li key={stageLabel} className="grid gap-2 py-4 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-4">
+                        <span className="text-sm font-bold text-blue-700">{stageLabel}</span>
+                        <div>
+                          <h5 className="font-extrabold">{stageTitle}</h5>
+                          <p className="mt-1 text-sm leading-relaxed text-slate-600">{stageDesc}</p>
                         </div>
-                      );
-                    })}
-                  </div>
+                      </li>
+                    ))}
+                  </ol>
 
                   {/* Giảng viên phụ trách + Học phí trọn khóa rõ ràng, cân đối */}
-                  <div className="mt-6 grid items-stretch gap-4 border-t border-slate-200 pt-6 md:grid-cols-[1fr_1.08fr]">
+                  <div className={`mt-6 grid grid-cols-1 items-stretch gap-4 border-t border-slate-200 pt-6 ${activeLeadTeacher ? 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)]' : ''}`}>
                     {activeLeadTeacher && (
-                      <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-[#f4f7fc] p-4 sm:p-5">
-                        {activeLeadTeacher.photo && (
-                          <img
-                            src={activeLeadTeacher.photo}
-                            alt={activeLeadTeacher.name}
-                            className="h-[92px] w-[80px] shrink-0 rounded-xl border border-white object-cover object-top shadow-xs"
-                          />
-                        )}
+                      <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-[var(--abc-tint)] p-4 sm:p-5">
+                        <img
+                          src={activeLeadTeacher.photo}
+                          alt={activeLeadTeacher.name}
+                          className="h-[92px] w-[80px] shrink-0 rounded-xl border border-white object-cover object-top shadow-xs"
+                        />
                         <div className="min-w-0 flex-1">
-                          <span className="inline-block rounded bg-white px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-[#d92d20] border border-slate-200">
+                          <span className="inline-block rounded bg-white px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide text-[var(--abc-brand)] border border-slate-200">
                             Phụ trách chuyên môn
                           </span>
-                          <b className="mt-1.5 block text-lg font-extrabold text-[#0b1f47]">
+                          <b className="mt-1.5 block text-lg font-extrabold text-[var(--abc-ink)]">
                             Thầy {activeLeadTeacher.name}
                           </b>
                           <p className="mt-0.5 text-[13px] font-semibold text-slate-700">
@@ -1363,7 +955,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                               if (idx >= 0) setSelectedTeacherIdx(idx);
                               scrollTo('giang-vien');
                             }}
-                            className="mt-2 inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-extrabold text-[#0b1f47] no-underline transition hover:border-[#0b1f47] hover:bg-[#0b1f47] hover:text-white"
+                            className="mt-2 inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-extrabold text-[var(--abc-ink)] no-underline transition hover:border-[var(--abc-ink)] hover:bg-[var(--abc-ink)] hover:text-white"
                           >
                             <span>Xem hồ sơ giảng viên</span>
                             <Ic name="arrow-right" />
@@ -1372,22 +964,22 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                       </div>
                     )}
 
-                    <div className="flex flex-col justify-between rounded-xl border-2 border-[#0b1f47]/15 bg-white p-5 shadow-2xs">
+                    <div className="flex flex-col justify-between rounded-xl border-2 border-[var(--abc-ink)]/15 bg-white p-5 shadow-2xs">
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
                           <span className="block text-xs font-extrabold uppercase tracking-wide text-slate-600">
                             Học phí niêm yết trọn khóa
                           </span>
-                          <b className="abc-num mt-0.5 block text-3xl font-black text-[#d92d20]">
+                          <b className="abc-num mt-0.5 block text-3xl font-black text-[var(--abc-brand)]">
                             {vnd(activeCourse.fee)}
                           </b>
                         </div>
                         <div className="text-left sm:text-right">
-                          <span className="inline-block whitespace-nowrap rounded-md border border-slate-200 bg-[#f4f7fc] px-2.5 py-1 text-xs font-extrabold text-[#0b1f47]">
+                          <span className="inline-block whitespace-nowrap rounded-md border border-slate-200 bg-[var(--abc-tint)] px-2.5 py-1 text-xs font-extrabold text-[var(--abc-ink)]">
                             ~{vnd(activePerSession)} / buổi
                           </span>
                           <span className="mt-1.5 block text-xs font-bold text-slate-700">
-                            Nhập học từ {CFG.minPaidPct * 100}%: <b className="text-[#0b1f47]">{vnd(activeMinDeposit)}</b>
+                            Nhập học từ {CFG.minPaidPct * 100}%: <b className="text-[var(--abc-ink)]">{vnd(activeMinDeposit)}</b>
                           </span>
                         </div>
                       </div>
@@ -1402,17 +994,17 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                               course: activeCourse.name,
                             })
                           }
-                          className="abc-primary crimson !py-3 text-[13px]"
+                          className="abc-primary !py-3 text-[13px]"
                         >
-                          <span>Đăng ký học thử khóa này</span>
+                          <span>Đăng ký học thử</span>
                           <Ic name="arrow-right" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => consult({ course: activeCourse.name, need: 'test' })}
+                          onClick={() => onPlacementTest ? onPlacementTest({ courseId: activeCourse.id }) : consult({ course: activeCourse.name, need: 'test' })}
                           className="abc-secondary !py-3 text-[13px]"
                         >
-                          <span>Đặt lịch test đầu vào 0đ</span>
+                          <span>{onPlacementTest ? 'Kiểm tra đầu vào' : 'Đặt lịch kiểm tra'}</span>
                         </button>
                       </div>
                     </div>
@@ -1425,13 +1017,9 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
       </section>
 
       {/* PHẦN 2: BẢNG LỊCH KHAI GIẢNG HÀNG THÁNG & ĐĂNG KÝ GIỮ CHỖ TRỰC TUYẾN (CHUẨN BẢNG HỌC VỤ THỰC TẾ) */}
-      <section id="lop-mo" className="abc-section abc-soft">
+      <section id="lop-mo" className="abc-section abc-soft" tabIndex={-1}>
         <div className="abc-wrap">
-          <SectionHeader
-            eyebrow="Kế hoạch tuyển sinh & Lịch mở lớp"
-            title="Bảng lịch khai giảng chính thức — Giữ chỗ trực tuyến miễn phí"
-            desc={`Lịch học cập nhật trực tiếp từ hệ thống Quản lý Đào tạo. Học viên đăng ký giữ chỗ miễn phí ${CFG.holdDays} ngày, nhận ngay Mã học viên để theo dõi phòng học, thời khóa biểu 24 buổi và học phí trên Cổng Học Viên.`}
-          />
+          <SectionHeader title="Lịch khai giảng" />
 
           {/* Thanh lọc Cơ sở + Khóa học */}
           <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -1439,11 +1027,8 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
               <button
                 type="button"
                 onClick={() => setClassBranchFilter('')}
-                className={`cursor-pointer rounded-lg px-4 py-2 text-[13px] font-extrabold transition ${
-                  !classBranchFilter
-                    ? 'bg-[#0b1f47] text-white shadow-xs'
-                    : 'border border-slate-300 bg-white text-slate-700 hover:border-[#0b1f47]'
-                }`}
+                aria-pressed={!classBranchFilter}
+                className="abc-filter-button"
               >
                 Tất cả cơ sở ({open.length})
               </button>
@@ -1454,13 +1039,8 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                     key={b.id}
                     type="button"
                     onClick={() => setClassBranchFilter(b.id)}
-                    className={`cursor-pointer rounded-lg px-4 py-2 text-[13px] font-extrabold transition ${
-                      classBranchFilter === b.id
-                        ? 'bg-[#0b1f47] text-white shadow-xs'
-                        : cnt > 0
-                          ? 'border border-slate-300 bg-white text-slate-800 hover:border-[#0b1f47]'
-                          : 'border border-slate-200 bg-white/70 text-slate-400 hover:border-slate-300 hover:text-slate-600'
-                    }`}
+                    aria-pressed={classBranchFilter === b.id}
+                    className="abc-filter-button"
                   >
                     {b.name} ({cnt})
                   </button>
@@ -1473,7 +1053,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                 aria-label="Lọc theo khóa học"
                 value={classCourseFilter}
                 onChange={(e) => setClassCourseFilter(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-[13px] font-bold text-[#0b1f47] focus:border-[#0b1f47] focus:outline-none"
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-[13px] font-bold text-[var(--abc-ink)] focus:border-[var(--abc-ink)] focus:outline-none"
               >
                 <option value="">Tất cả khóa học</option>
                 {data.courses.map((c) => (
@@ -1489,7 +1069,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                     setClassBranchFilter('');
                     setClassCourseFilter('');
                   }}
-                  className="cursor-pointer text-xs font-extrabold text-[#d92d20] hover:underline"
+                  className="cursor-pointer text-xs font-extrabold text-[var(--abc-brand)] hover:underline"
                 >
                   Xóa lọc
                 </button>
@@ -1500,12 +1080,12 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
           {filteredOpen.length > 0 ? (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               {/* Thanh tiêu đề 5 cột thoáng, cân đối trên màn hình lớn */}
-              <div className="hidden border-b border-slate-200 bg-[#0b1f47] px-6 py-3.5 text-xs font-extrabold uppercase tracking-wider text-white lg:grid lg:grid-cols-[1.35fr_1.3fr_1.15fr_0.85fr_165px] lg:items-center lg:gap-5">
-                <span>Khóa học & Mã lớp</span>
-                <span>Cơ sở & Lịch học</span>
-                <span>Giảng viên đứng lớp</span>
-                <span>Học phí & Sĩ số</span>
-                <span className="text-right">Đăng ký online</span>
+              <div className={`hidden border-b border-slate-200 bg-[var(--abc-tint)] px-6 py-3.5 text-sm font-extrabold text-[var(--abc-ink)] lg:grid lg:items-center lg:gap-5 ${scheduleColumns}`}>
+                <span>Khóa học</span>
+                <span>Cơ sở và lịch học</span>
+                {showScheduleTeachers && <span>Giảng viên</span>}
+                <span>Học phí và chỗ trống</span>
+                <span className="text-right">Đăng ký</span>
               </div>
 
               {/* Danh sách từng lớp mở — chữ to rõ, mã lớp luôn nằm gọn trên 1 dòng */}
@@ -1513,7 +1093,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                 {filteredOpen.map((c) => {
                   const course = find(data.courses, c.courseId);
                   const branch = find(data.branches, c.branchId);
-                  const teacher = find(data.teachers, c.teacherId);
+                  const teacher = teacherById.get(c.teacherId);
                   const cap = c.maxStudents || CFG.maxStudents;
                   const minDeposit = Math.ceil((course.fee || 0) * CFG.minPaidPct);
                   const isUpcoming = c.startDate && c.startDate >= today;
@@ -1521,32 +1101,32 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                   return (
                     <article
                       key={c.id}
-                      className="grid gap-4 p-5 transition hover:bg-[#f7f9fe] sm:px-6 sm:py-5 lg:grid-cols-[1.35fr_1.3fr_1.15fr_0.85fr_165px] lg:items-center lg:gap-5"
+                      className={`grid gap-4 p-5 transition hover:bg-[var(--abc-soft)] sm:px-6 sm:py-5 lg:items-center lg:gap-5 ${scheduleColumns}`}
                     >
                       {/* Cột 1: Mã lớp (1 dòng duy nhất) + Tên khóa học lớn */}
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex items-center whitespace-nowrap rounded-md border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-extrabold text-[#0b1f47]">
+                          <span className="inline-flex items-center whitespace-nowrap rounded-md border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-extrabold text-[var(--abc-ink)]">
                             Mã lớp: {c.code}
                           </span>
                           <span className="whitespace-nowrap rounded-md bg-blue-50 px-2 py-0.5 text-xs font-bold text-blue-800">
                             {course.sessions} buổi
                           </span>
                         </div>
-                        <h3 className="mt-1.5 text-[17px] font-extrabold leading-snug text-[#0b1f47]">
+                        <h3 className="mt-1.5 text-[17px] font-extrabold leading-snug text-[var(--abc-ink)]">
                           {course.name}
                         </h3>
                       </div>
 
                       {/* Cột 2: Cơ sở + Lịch học + Ngày khai giảng rõ nét */}
-                      <div className="space-y-1.5">
+                      <div className={`space-y-1.5 ${showScheduleTeachers && !teacher ? 'lg:col-span-2' : ''}`}>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-sm font-extrabold text-[#0b1f47]">
-                            <Ic name="location-dot" weight="fill" className="text-[#d92d20]" />
+                          <span className="inline-flex items-center gap-1.5 text-sm font-extrabold text-[var(--abc-ink)]">
+                            <Ic name="location-dot" weight="fill" className="text-[var(--abc-brand)]" />
                             {branch.name}
                           </span>
                           {isUpcoming ? (
-                            <span className="whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-extrabold text-emerald-800">
+                            <span className="whitespace-nowrap rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-extrabold text-blue-800">
                               Khai giảng {dmy(c.startDate)}
                             </span>
                           ) : (
@@ -1556,50 +1136,29 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                           )}
                         </div>
                         <p className="flex items-center gap-1.5 text-[13.5px] font-bold text-slate-700">
-                          <Ic name="calendar-days" className="text-[#0b1f47]" />
+                          <Ic name="calendar-days" className="text-[var(--abc-ink)]" />
                           <span>{c.schedule}</span>
                         </p>
                       </div>
 
-                      {/* Cột 3: Ảnh thật & Tên giảng viên đứng lớp */}
-                      <div>
-                        {teacher.name ? (
-                          <div className="flex items-center gap-3">
-                            {teacher.photo ? (
-                              <img
-                                src={teacher.photo}
-                                alt={teacher.name}
-                                className="size-12 shrink-0 rounded-xl border border-slate-200 object-cover object-top shadow-2xs"
-                              />
-                            ) : (
-                              <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-[#0b1f47] text-sm font-extrabold text-white">
-                                {teacher.name.split(' ').at(-1)?.[0]}
-                              </span>
-                            )}
-                            <div className="min-w-0">
-                              <b className="block text-[14.5px] font-extrabold leading-snug text-[#0b1f47]">
-                                Thầy {teacher.name}
-                              </b>
-                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                                {teacher.ielts && (
-                                  <span className="whitespace-nowrap rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-extrabold text-amber-900">
-                                    IELTS {teacher.ielts}
-                                  </span>
-                                )}
-                                <span className="truncate text-xs font-semibold text-slate-600">
-                                  {teacher.specialty}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        ) : (
-                          <span className="text-sm font-semibold text-slate-600">Phòng Đào tạo phân công</span>
-                        )}
-                      </div>
+                      {/* Cột 3: Thông tin giảng viên */}
+                      {teacher && (
+                        <div className="grid min-w-0 justify-items-start gap-1">
+                          <b className="text-[14.5px] font-extrabold leading-snug text-[var(--abc-ink)]">
+                            Thầy {teacher.name}
+                          </b>
+                          {teacher.ielts && (
+                            <span className="whitespace-nowrap rounded border border-blue-200 bg-blue-100 px-2 py-0.5 text-[11px] font-extrabold text-blue-900">
+                              IELTS {teacher.ielts}
+                            </span>
+                          )}
+                          {teacher.specialty && <span className="text-xs font-semibold text-slate-600">{teacher.specialty}</span>}
+                        </div>
+                      )}
 
                       {/* Cột 4: Học phí nổi bật & Số chỗ trống rõ ràng */}
                       <div>
-                        <b className="abc-num block whitespace-nowrap text-lg font-black text-[#d92d20]">
+                        <b className="abc-num block whitespace-nowrap text-lg font-black text-[var(--abc-brand)]">
                           {vnd(course.fee)}
                         </b>
                         <p className="mt-0.5 text-xs font-semibold text-slate-600">
@@ -1610,11 +1169,11 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                             c.seats === 0
                               ? 'border-rose-200 bg-rose-50 text-rose-700'
                               : c.seats <= 5
-                                ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                ? 'border-blue-200 bg-blue-100 text-blue-800'
+                                : 'border-blue-200 bg-blue-50 text-blue-800'
                           }`}
                         >
-                          {c.seats === 0 ? 'Đã đủ sĩ số' : `● Còn ${c.seats}/${cap} chỗ trống`}
+                          {c.seats === 0 ? 'Lớp đã đầy' : `Còn ${c.seats}/${cap} chỗ`}
                         </span>
                       </div>
 
@@ -1632,20 +1191,18 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                               classCode: c.code,
                             })
                           }
-                          className="abc-primary crimson w-full !px-4 !py-2.5 text-[13px]"
+                          className="abc-primary w-full !px-4 !py-2.5 text-[13px]"
                         >
                           {c.seats ? (
                             <>
-                              <span>Giữ chỗ 0đ</span>
+                              <span>{onRegister ? 'Giữ chỗ' : 'Đăng ký học thử'}</span>
                               <Ic name="arrow-right" />
                             </>
                           ) : (
                             'Lớp đã đầy'
                           )}
                         </button>
-                        <span className="mt-1 text-center text-[11px] font-semibold text-slate-500 lg:w-full">
-                          Giữ miễn phí {CFG.holdDays} ngày
-                        </span>
+                        {onRegister && c.seats > 0 && <span className="mt-1 text-center text-xs text-slate-600 lg:w-full">Giữ chỗ miễn phí {CFG.holdDays} ngày</span>}
                       </div>
                     </article>
                   );
@@ -1655,69 +1212,36 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
           ) : (
             <div className="abc-card p-8 text-center">
               <p className="text-sm font-semibold text-slate-600">
-                Hiện chưa có lớp mở khớp bộ lọc này. Bạn hãy bấm{' '}
+                Chưa có lớp phù hợp.{' '}
                 <button
                   type="button"
                   onClick={() => {
                     setClassBranchFilter('');
                     setClassCourseFilter('');
                   }}
-                  className="cursor-pointer font-extrabold text-[#d92d20] underline"
+                  className="cursor-pointer font-extrabold text-[var(--abc-brand)] underline"
                 >
-                  Xem tất cả cơ sở
-                </button>{' '}
-                hoặc để lại thông tin bên dưới để Phòng Học vụ thông báo đợt khai giảng gần nhất.
+                  Xóa bộ lọc
+                </button>
               </p>
             </div>
           )}
 
-          {/* Quy trình 3 bước nhập học minh bạch — Chữ rõ ràng, dễ theo dõi */}
-          <div className="mt-6 grid gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:grid-cols-3">
-            {[
-              [
-                '01',
-                'Chọn lớp & Giữ chỗ 0đ',
-                `Điền họ tên & SĐT trong 30 giây để giữ chỗ miễn phí ${CFG.holdDays} ngày tại lớp bạn chọn.`,
-              ],
-              [
-                '02',
-                'Nhận Mã HV & Xem lịch 24 buổi',
-                'Đăng nhập ngay Cổng Học Viên để xem phòng học, lịch học chi tiết từng buổi và mức học phí.',
-              ],
-              [
-                '03',
-                'Học thử & Xác nhận nhập học',
-                `Trải nghiệm buổi học thực tế, sau đó xác nhận chỗ từ ${CFG.minPaidPct * 100}% học phí tại quầy hoặc trực tuyến.`,
-              ],
-            ].map(([num, t, d]) => (
-              <div key={num} className="flex items-start gap-3.5">
-                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-[#0b1f47] text-xs font-extrabold text-amber-300">
-                  {num}
-                </span>
-                <div>
-                  <b className="block text-[13.5px] font-extrabold text-[#0b1f47]">{t}</b>
-                  <p className="mt-0.5 text-xs leading-relaxed text-slate-700">{d}</p>
-                </div>
-              </div>
-            ))}
-          </div>
         </div>
       </section>
 
       {/* PHẦN 3: HỒ SƠ ĐỘI NGŨ 5 GIẢNG VIÊN CƠ HỮU (KHUNG TIÊU ĐIỂM LỚN + HÀNG 5 THẦY CÂN ĐỐI TUYỆT ĐỐI) */}
-      <section id="giang-vien" className="abc-section">
+      <section id="giang-vien" className="abc-section" tabIndex={-1} hidden={!spotlightTeacher}>
         <div className="abc-wrap">
           <SectionHeader
-            eyebrow="Hội đồng chuyên môn & Giảng viên"
-            title="100% Giảng viên cơ hữu trực tiếp đứng lớp từ buổi đầu tiên"
-            desc="Không sử dụng trợ giảng dạy thay. Mỗi giảng viên tại ABC English đều sở hữu chứng chỉ IELTS 8.0 – 8.5 cùng bằng cấp sư phạm / TESOL quốc tế. Bấm chọn từng thầy để xem hồ sơ chi tiết và hình ảnh giảng dạy thực tế."
+            title="Đội ngũ giảng viên"
             action={
               <button
                 type="button"
                 onClick={() => consult({ need: 'test' })}
                 className="abc-secondary !px-4 !py-2.5 text-xs"
               >
-                <span>Đặt lịch kiểm tra đầu vào cùng thầy</span>
+                <span>Đặt lịch kiểm tra với giảng viên</span>
                 <Ic name="arrow-right" />
               </button>
             }
@@ -1727,45 +1251,33 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
           {spotlightTeacher && (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_16px_40px_-20px_rgba(11,31,71,0.16)] lg:grid lg:grid-cols-[380px_1fr]">
               <div
-                onClick={() =>
-                  spotlightTeacher.photo && setZoomTeacher({ ...spotlightTeacher, meta: spotlightMeta })
-                }
-                className={`group relative aspect-[4/4.4] w-full overflow-hidden bg-slate-200 lg:aspect-auto lg:min-h-[430px] ${
-                  spotlightTeacher.photo ? 'cursor-zoom-in' : ''
-                }`}
+                onClick={() => setZoomTeacher({ ...spotlightTeacher, meta: spotlightMeta })}
+                className="group relative aspect-[4/4.4] w-full cursor-zoom-in overflow-hidden bg-slate-200 lg:aspect-auto lg:min-h-[430px]"
               >
-                {spotlightTeacher.photo ? (
-                  <img
-                    src={spotlightTeacher.photo}
-                    alt={`Thầy ${spotlightTeacher.name}`}
-                    className="size-full object-cover object-top transition-transform duration-500 group-hover:scale-103"
-                  />
-                ) : (
-                  <div className="grid size-full place-items-center bg-[#0b1f47] text-5xl font-extrabold text-white">
-                    {spotlightTeacher.name.split(' ').at(-1)?.[0]}
-                  </div>
-                )}
+                <img
+                  src={spotlightTeacher.photo}
+                  alt={`Thầy ${spotlightTeacher.name}`}
+                  className="size-full object-cover object-top transition-transform duration-500 group-hover:scale-103"
+                />
 
                 <div className="absolute left-3.5 top-3.5 flex flex-wrap gap-1.5">
                   {spotlightTeacher.ielts && (
-                    <span className="rounded-md bg-[#0b1f47] px-3 py-1 text-xs font-extrabold text-amber-300 shadow-sm">
+                    <span className="rounded-md bg-[var(--abc-ink)] px-3 py-1 text-xs font-extrabold text-blue-200 shadow-sm">
                       Chứng chỉ IELTS {spotlightTeacher.ielts}
                     </span>
                   )}
                 </div>
 
-                {spotlightTeacher.photo && (
-                  <span className="absolute bottom-3.5 right-3.5 inline-flex items-center gap-1.5 rounded-md bg-white/95 px-3 py-1.5 text-xs font-extrabold text-[#0b1f47] shadow-sm">
-                    <Ic name="images" /> Phóng to ảnh lớp học
-                  </span>
-                )}
+                <span className="absolute bottom-3.5 right-3.5 inline-flex items-center gap-1.5 rounded-md bg-white/95 px-3 py-1.5 text-xs font-extrabold text-[var(--abc-ink)] shadow-sm">
+                  <Ic name="images" /> Phóng to ảnh lớp học
+                </span>
               </div>
 
               <div className="flex flex-col justify-between p-6 sm:p-8 lg:p-9">
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded bg-[#fff1f0] px-2.5 py-1 text-xs font-extrabold uppercase tracking-wider text-[#d92d20]">
+                      <span className="rounded bg-[var(--abc-tint)] px-2.5 py-1 text-xs font-extrabold uppercase tracking-wider text-[var(--abc-brand)]">
                         {spotlightTeacher.specialty || 'Giảng viên Anh ngữ'}
                       </span>
                       {spotlightMeta.exp && (
@@ -1776,7 +1288,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <span className="mr-1 text-xs font-bold text-slate-400">
+                      <span className="mr-1 text-xs font-bold text-slate-600">
                         {safeTeacherIdx + 1} / {featuredTeachers.length}
                       </span>
                       <button
@@ -1787,7 +1299,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                             (safeTeacherIdx - 1 + featuredTeachers.length) % featuredTeachers.length,
                           )
                         }
-                        className="grid size-8 cursor-pointer place-items-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-[#0b1f47] hover:bg-[#0b1f47] hover:text-white"
+                        className="grid size-8 cursor-pointer place-items-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-[var(--abc-ink)] hover:bg-[var(--abc-ink)] hover:text-white"
                       >
                         <Ic name="arrow-left" />
                       </button>
@@ -1795,14 +1307,14 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                         type="button"
                         aria-label="Hồ sơ thầy tiếp theo"
                         onClick={() => setSelectedTeacherIdx((safeTeacherIdx + 1) % featuredTeachers.length)}
-                        className="grid size-8 cursor-pointer place-items-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-[#0b1f47] hover:bg-[#0b1f47] hover:text-white"
+                        className="grid size-8 cursor-pointer place-items-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:border-[var(--abc-ink)] hover:bg-[var(--abc-ink)] hover:text-white"
                       >
                         <Ic name="arrow-right" />
                       </button>
                     </div>
                   </div>
 
-                  <h3 className="mt-3 text-2xl font-extrabold tracking-tight text-[#0b1f47] sm:text-3xl">
+                  <h3 className="mt-3 text-2xl font-extrabold tracking-tight text-[var(--abc-ink)] sm:text-3xl">
                     Thầy {spotlightTeacher.name}
                   </h3>
                   {spotlightTeacher.degree && (
@@ -1813,12 +1325,12 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                     {spotlightMeta.extraBio || spotlightTeacher.bio}
                   </p>
 
-                  <div className="mt-5 grid gap-3.5 rounded-xl border border-slate-200 bg-[#f8fafd] p-4 sm:grid-cols-2">
+                  <div className="mt-5 grid gap-3.5 rounded-xl border border-slate-200 bg-[var(--abc-soft)] p-4 sm:grid-cols-2">
                     <div>
                       <span className="block text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
                         Chuyên đề bài giảng thực tế trên bảng
                       </span>
-                      <b className="mt-1 block text-sm font-extrabold text-[#0b1f47]">
+                      <b className="mt-1 block text-sm font-extrabold text-[var(--abc-ink)]">
                         {spotlightMeta.topic || spotlightTeacher.specialty}
                       </b>
                     </div>
@@ -1830,7 +1342,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                         {(spotlightMeta.tags || [spotlightTeacher.specialty]).map((tag) => (
                           <span
                             key={tag}
-                            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-xs font-bold text-[#0b1f47]"
+                            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-xs font-bold text-[var(--abc-ink)]"
                           >
                             {tag}
                           </span>
@@ -1841,7 +1353,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                 </div>
 
                 <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-slate-200 pt-5">
-                  <button type="button" onClick={() => openReg()} className="abc-primary crimson !px-5 !py-3 text-xs">
+                  <button type="button" onClick={() => openReg()} className="abc-primary !px-5 !py-3 text-xs">
                     <span>
                       Đăng ký học thử cùng Thầy {spotlightTeacher.name.trim().split(/\s+/).slice(-1)[0]}
                     </span>
@@ -1870,35 +1382,33 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                   onClick={() => setSelectedTeacherIdx(idx)}
                   className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition ${
                     active
-                      ? 'border-[#d92d20] bg-white ring-2 ring-[#d92d20]/20 shadow-md'
-                      : 'border-slate-200 bg-white hover:border-[#0b1f47]'
+                      ? 'border-[var(--abc-brand)] bg-white ring-2 ring-[var(--abc-brand)]/20 shadow-md'
+                      : 'border-slate-200 bg-white hover:border-[var(--abc-ink)]'
                   }`}
                 >
                   <div className="relative aspect-[3/3.4] w-full overflow-hidden bg-slate-200">
-                    {t.photo ? (
-                      <img
-                        src={t.photo}
-                        alt={`Thầy ${t.name}`}
-                        loading="lazy"
-                        className="size-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
-                      />
-                    ) : null}
+                    <img
+                      src={t.photo}
+                      alt={`Thầy ${t.name}`}
+                      loading="lazy"
+                      className="size-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
+                    />
                     {t.ielts && (
-                      <span className="absolute left-2 top-2 rounded bg-[#0b1f47]/90 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                      <span className="absolute left-2 top-2 rounded bg-[var(--abc-ink)]/90 px-2 py-0.5 text-[10px] font-extrabold text-blue-200">
                         IELTS {t.ielts}
                       </span>
                     )}
                     {active && (
-                      <span className="absolute bottom-2 left-2 rounded bg-[#d92d20] px-2 py-0.5 text-[10px] font-extrabold text-white">
+                      <span className="absolute bottom-2 left-2 rounded bg-[var(--abc-brand)] px-2 py-0.5 text-[10px] font-extrabold text-white">
                         Đang xem
                       </span>
                     )}
                   </div>
                   <div className="p-3">
-                    <span className="block truncate text-[10px] font-extrabold uppercase tracking-wider text-[#d92d20]">
+                    <span className="block truncate text-[10px] font-extrabold uppercase tracking-wider text-[var(--abc-brand)]">
                       {t.specialty}
                     </span>
-                    <b className="mt-0.5 block text-sm font-extrabold text-[#0b1f47]">Thầy {t.name}</b>
+                    <b className="mt-0.5 block text-sm font-extrabold text-[var(--abc-ink)]">Thầy {t.name}</b>
                     <span className="mt-0.5 block truncate text-[11px] text-slate-500">{t.degree}</span>
                   </div>
                 </button>
@@ -1924,7 +1434,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
               type="button"
               aria-label="Đóng ảnh"
               onClick={() => setZoomTeacher(null)}
-              className="absolute right-3 top-3 z-10 grid size-9 cursor-pointer place-items-center rounded-lg bg-white/95 text-[#0b1f47] shadow-md hover:bg-white"
+              className="absolute right-3 top-3 z-10 grid size-9 cursor-pointer place-items-center rounded-lg bg-white/95 text-[var(--abc-ink)] shadow-md hover:bg-white"
             >
               <Ic name="xmark" />
             </button>
@@ -1933,10 +1443,10 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
             </div>
             <div className="flex flex-col justify-between p-6 sm:p-7">
               <div>
-                <span className="text-xs font-extrabold uppercase tracking-wider text-[#d92d20]">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-[var(--abc-brand)]">
                   {zoomTeacher.specialty}
                 </span>
-                <h3 className="mt-1 text-2xl font-extrabold text-[#0b1f47]">Thầy {zoomTeacher.name}</h3>
+                <h3 className="mt-1 text-2xl font-extrabold text-[var(--abc-ink)]">Thầy {zoomTeacher.name}</h3>
                 <p className="mt-1 text-xs font-bold text-slate-500">
                   {[zoomTeacher.degree, zoomTeacher.ielts && `IELTS ${zoomTeacher.ielts}`].filter(Boolean).join(' · ')}
                 </p>
@@ -1946,7 +1456,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                 {zoomTeacher.meta?.topic && (
                   <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
                     Chuyên đề bài giảng trên bảng:
-                    <b className="mt-0.5 block text-sm text-[#0b1f47]">{zoomTeacher.meta.topic}</b>
+                    <b className="mt-0.5 block text-sm text-[var(--abc-ink)]">{zoomTeacher.meta.topic}</b>
                   </div>
                 )}
               </div>
@@ -1956,7 +1466,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                   setZoomTeacher(null);
                   openReg();
                 }}
-                className="abc-primary crimson mt-6 w-full !py-3 text-xs"
+                className="abc-primary mt-6 w-full !py-3 text-xs"
               >
                 Đăng ký học thử cùng Thầy {zoomTeacher.name.trim().split(/\s+/).slice(-1)[0]} <Ic name="arrow-right" />
               </button>
@@ -1969,47 +1479,16 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
       {(SITE.results.length > 0 || hasProof) && (
         <section id="ket-qua" className="abc-section abc-soft">
           <div className="abc-wrap">
-            <SectionHeader
-              eyebrow="Hồ sơ chất lượng đào tạo"
-              title="Phiếu đối chiếu kết quả học viên & Phản hồi từ phụ huynh"
-              desc="Mọi học viên tại hệ thống đều được lưu trữ điểm kiểm tra đầu vào và bài thi đánh giá cuối khóa để theo dõi chính xác mức độ tiến bộ."
-            />
+            <SectionHeader title="Kết quả học viên" />
 
-            {/* Văn bản cam kết chuẩn đầu ra */}
             {SITE.outcomeGuarantee && (
-              <Reveal className="mb-8">
-                <div className="rounded-2xl border border-[#1d3b78] bg-[#0b1f47] p-6 text-white shadow-md sm:p-7">
-                  <div className="grid items-center gap-6 lg:grid-cols-[1.4fr_1fr]">
-                    <div className="flex items-start gap-4">
-                      <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-amber-400 text-2xl text-[#0b1f47]">
-                        <Ic name="seal-check" weight="fill" />
-                      </span>
-                      <div>
-                        <span className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-                          Chính sách bảo chứng chất lượng đào tạo
-                        </span>
-                        <p className="mt-1.5 text-[15.5px] font-bold leading-relaxed text-white">
-                          {SITE.outcomeGuarantee}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-3 gap-3 border-t border-white/15 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-                      <div>
-                        <b className="abc-num block text-2xl font-extrabold text-amber-300">+2.0</b>
-                        <span className="text-[11px] text-slate-300">Band IELTS tăng tiêu biểu</span>
-                      </div>
-                      <div>
-                        <b className="abc-num block text-2xl font-extrabold text-emerald-300">98%</b>
-                        <span className="text-[11px] text-slate-300">Đạt & vượt mục tiêu</span>
-                      </div>
-                      <div>
-                        <b className="abc-num block text-2xl font-extrabold text-white">100%</b>
-                        <span className="text-[11px] text-slate-300">Lưu hồ sơ đầu – cuối</span>
-                      </div>
-                    </div>
-                  </div>
+              <div className="abc-card mb-6 flex items-start gap-3 p-5">
+                <span className="abc-finder-icon"><Icon name="seal-check" size={22} /></span>
+                <div>
+                  <h3 className="font-extrabold">Chính sách đầu ra</h3>
+                  <p className="mt-1 text-sm leading-relaxed text-slate-600">{SITE.outcomeGuarantee}</p>
                 </div>
-              </Reveal>
+              </div>
             )}
 
             {/* 4 Phiếu điểm học viên thực tế */}
@@ -2025,13 +1504,13 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                   return (
                     <Reveal key={i} delay={i * 70} className="h-full">
                       <article className="abc-card abc-hover flex h-full flex-col justify-between overflow-hidden">
-                        <div className="border-b border-slate-100 bg-[#f8fafd] px-5 py-3.5">
+                        <div className="border-b border-slate-100 bg-[var(--abc-soft)] px-5 py-3.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#0b1f47]">
+                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--abc-ink)]">
                               {r.exam}
                             </span>
                             {r.delta && (
-                              <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-extrabold text-emerald-700 border border-emerald-200">
+                              <span className="rounded bg-blue-50 px-2 py-0.5 text-[11px] font-extrabold text-blue-700 border border-blue-200">
                                 ▲ {r.delta}
                               </span>
                             )}
@@ -2041,15 +1520,15 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                         <div className="flex-1 p-5">
                           <div className="flex items-end justify-between rounded-xl border border-slate-200 bg-white px-4 py-3">
                             <div>
-                              <span className="block text-[10px] font-bold uppercase text-slate-400">Đầu vào</span>
+                              <span className="block text-[10px] font-bold uppercase text-slate-600">Đầu vào</span>
                               <b className="abc-num text-lg font-extrabold text-slate-500">{r.before || '—'}</b>
                             </div>
-                            <Ic name="arrow-right" className="mb-1 text-[#d92d20]" />
+                            <Ic name="arrow-right" className="mb-1 text-[var(--abc-brand)]" />
                             <div className="text-right">
-                              <span className="block text-[10px] font-extrabold uppercase text-[#d92d20]">
+                              <span className="block text-[10px] font-extrabold uppercase text-[var(--abc-brand)]">
                                 Kết quả đạt
                               </span>
-                              <b className="abc-num text-3xl leading-none font-black text-[#0b1f47]">{r.after}</b>
+                              <b className="abc-num text-3xl leading-none font-black text-[var(--abc-ink)]">{r.after}</b>
                             </div>
                           </div>
 
@@ -2070,13 +1549,13 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                         </div>
 
                         <div className="flex items-center gap-3 border-t border-slate-100 bg-white px-5 py-3.5">
-                          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#0b1f47] text-xs font-extrabold text-amber-300">
+                          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[var(--abc-ink)] text-xs font-extrabold text-blue-200">
                             {initials}
                           </span>
                           <div className="min-w-0">
                             <div className="flex items-center gap-1">
-                              <b className="truncate text-xs font-extrabold text-[#0b1f47]">{r.name}</b>
-                              <Ic name="circle-check" weight="fill" className="text-xs text-emerald-600" />
+                              <b className="truncate text-xs font-extrabold text-[var(--abc-ink)]">{r.name}</b>
+                              <Ic name="circle-check" weight="fill" className="text-xs text-brand" />
                             </div>
                             <span className="block truncate text-[11px] text-slate-500">
                               {[r.course, r.branch].filter(Boolean).join(' · ')}
@@ -2093,26 +1572,14 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
             {/* Cảm nhận thực tế từ phụ huynh & học viên */}
             {hasProof && (
               <div id="cam-nhan">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-base font-extrabold text-[#0b1f47]">
-                    Ý kiến đánh giá từ phụ huynh & học viên đang theo học
-                  </h3>
-                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
-                    <span className="flex text-amber-500">
-                      {Array.from({ length: 5 }, (_, k) => (
-                        <Ic key={k} name="star" weight="fill" />
-                      ))}
-                    </span>
-                    4.9/5 mức độ hài lòng học vụ
-                  </span>
-                </div>
+                <h3 className="abc-panel-title mb-4">Cảm nhận của học viên và phụ huynh</h3>
 
                 <div className="grid gap-5 md:grid-cols-3">
                   {SITE.testimonials.map((t, i) => (
                     <figure key={i} className="abc-card flex h-full flex-col justify-between p-6">
                       <div>
                         <div className="flex items-center justify-between">
-                          <span className="flex gap-0.5 text-amber-500">
+                          <span className="flex gap-0.5 text-brand">
                             {Array.from({ length: Math.min(5, t.rating || 5) }, (_, k) => (
                               <Ic key={k} name="star" weight="fill" />
                             ))}
@@ -2120,12 +1587,12 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                           <Ic name="quote" weight="fill" className="text-xl text-slate-300" />
                         </div>
                         {t.highlight && (
-                          <p className="mt-3 text-sm font-extrabold text-[#0b1f47]">“{t.highlight}”</p>
+                          <p className="mt-3 text-sm font-extrabold text-[var(--abc-ink)]">“{t.highlight}”</p>
                         )}
                         <blockquote className="mt-2 text-sm leading-relaxed text-slate-600">{t.text}</blockquote>
                       </div>
                       <figcaption className="mt-5 border-t border-slate-100 pt-3.5">
-                        <b className="block text-sm font-extrabold text-[#0b1f47]">{t.name}</b>
+                        <b className="block text-sm font-extrabold text-[var(--abc-ink)]">{t.name}</b>
                         <span className="block text-xs text-slate-500">{t.role}</span>
                       </figcaption>
                     </figure>
@@ -2138,25 +1605,20 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
       )}
 
       {/* PHẦN 5: GIẢI ĐÁP HỌC VỤ (FAQ) + PHIẾU ĐĂNG KÝ KIỂM TRA TRÌNH ĐỘ MIỄN PHÍ */}
-      <section id="tu-van" className="abc-section">
-        <div className="abc-wrap grid items-start gap-10 lg:grid-cols-[1.02fr_0.98fr]">
+      <section id="tu-van" className="abc-section" tabIndex={-1}>
+        <div className="abc-wrap grid grid-cols-1 items-start gap-x-10 gap-y-6 lg:grid-cols-2">
+          <h2 className="abc-heading lg:col-span-2">Câu hỏi thường gặp</h2>
           <div>
-            <p className="abc-eyebrow">Thông tin học vụ & Giải đáp</p>
-            <h2 className="abc-heading">Câu hỏi thường gặp trước khi đăng ký học</h2>
-            <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
-              Minh bạch về quy trình kiểm tra xếp lớp, học phí, chính sách học bù và quyền lợi trên Cổng Học Viên.
-            </p>
-
-            <div className="mt-6 space-y-3">
+            <div className="space-y-3">
               {faqs.map(([q, a], idx) => (
                 <details
                   key={q}
                   open={idx === 0}
                   className="abc-faq group rounded-xl border border-slate-200 bg-white transition"
                 >
-                  <summary className="flex cursor-pointer items-center justify-between gap-3 px-5 py-4 text-sm font-extrabold text-[#0b1f47]">
+                  <summary className="flex cursor-pointer items-center justify-between gap-3 px-5 py-4 text-sm font-extrabold text-[var(--abc-ink)]">
                     <span>{q}</span>
-                    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-slate-100 text-xs font-black text-[#0b1f47] transition group-open:bg-[#0b1f47] group-open:text-white">
+                    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-slate-100 text-xs font-black text-[var(--abc-ink)] transition group-open:bg-[var(--abc-ink)] group-open:text-white">
                       +
                     </span>
                   </summary>
@@ -2168,9 +1630,9 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
             </div>
 
             {internal && (
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-[#f3f6fb] p-4">
+              <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-[var(--abc-soft)] p-4">
                 <div>
-                  <b className="block text-sm font-extrabold text-[#0b1f47]">
+                  <b className="block text-sm font-extrabold text-[var(--abc-ink)]">
                     Bạn muốn chọn thẳng lớp đang mở để xem lịch 24 buổi?
                   </b>
                   <span className="text-xs text-slate-600">
@@ -2184,26 +1646,18 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
             )}
           </div>
 
-          <LeadForm
-            key={selection.key}
-            data={data}
-            selection={selection}
-            saveLocal={saveLocal}
-            contact={contact}
-          />
+          <div id="dang-ky" className="min-w-0 scroll-mt-24" tabIndex={-1}>
+            <LeadForm key={selection.key} data={data} selection={selection} saveLocal={saveLocal} contact={contact} />
+          </div>
         </div>
       </section>
 
       {/* PHẦN 6: HỆ THỐNG 4 CƠ SỞ ĐÀO TẠO & BẢN ĐỒ CHỈ ĐƯỜNG */}
-      <section id="chi-nhanh" className="abc-section abc-soft">
+      <section id="chi-nhanh" className="abc-section abc-soft" tabIndex={-1}>
         <div className="abc-wrap">
-          <SectionHeader
-            eyebrow="Mạng lưới cơ sở đào tạo"
-            title={`Hệ thống ${data.branches.length} cơ sở ABC English tại ${SITE.city}`}
-            desc="Phòng học tiêu chuẩn trang bị đầy đủ máy chiếu, âm thanh và khu vực tự học. Bấm chọn cơ sở để xem bản đồ chỉ đường hoặc lọc các lớp đang mở tại cơ sở đó."
-          />
+          <SectionHeader title={`Cơ sở tại ${SITE.city}`} />
 
-          <div className="grid gap-6 lg:grid-cols-[1fr_1.2fr]">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
             <div className="grid content-start gap-3">
               {data.branches.map((b) => {
                 const on = branchOnMap?.id === b.id;
@@ -2212,7 +1666,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                   <div
                     key={b.id}
                     className={`abc-card p-5 transition ${
-                      on ? '!border-[#0b1f47] ring-2 ring-[#0b1f47]/15' : ''
+                      on ? '!border-[var(--abc-ink)] ring-2 ring-[var(--abc-ink)]/15' : ''
                     }`}
                   >
                     <button
@@ -2223,9 +1677,9 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                     >
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <b className="text-base font-extrabold tracking-tight text-[#0b1f47]">{b.name}</b>
+                          <b className="text-base font-extrabold tracking-tight text-[var(--abc-ink)]">{b.name}</b>
                           {branchOpenCount > 0 && (
-                            <span className="rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-extrabold text-emerald-700">
+                            <span className="rounded bg-blue-50 px-2 py-0.5 text-[11px] font-extrabold text-blue-700">
                               Đang mở {branchOpenCount} lớp
                             </span>
                           )}
@@ -2233,7 +1687,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                         <span className="mt-1 block text-sm text-slate-600">{b.address}</span>
                       </div>
                       <span
-                        className={`mt-1 size-2.5 shrink-0 rounded-full ${on ? 'bg-[#d92d20]' : 'bg-slate-300'}`}
+                        className={`mt-1 size-2.5 shrink-0 rounded-full ${on ? 'bg-[var(--abc-brand)]' : 'bg-slate-300'}`}
                       />
                     </button>
                     <div className="mt-3.5 flex flex-wrap gap-2">
@@ -2242,7 +1696,7 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                           className="abc-secondary !px-3.5 !py-1.5 text-xs"
                           href={telHref(b.phone)}
                         >
-                          <Ic name="phone" weight="fill" className="text-[#d92d20]" />
+                          <Ic name="phone" weight="fill" className="text-[var(--abc-brand)]" />
                           {b.phone}
                         </a>
                       )}
@@ -2258,12 +1712,13 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
                       <button
                         type="button"
                         className="abc-primary !px-3.5 !py-1.5 text-xs"
-                        onClick={() => {
+                          onClick={() => {
                           setClassBranchFilter(b.id);
+                            setClassCourseFilter('');
                           scrollTo('lop-mo');
                         }}
                       >
-                        Xem lịch lớp tại cơ sở
+                        Xem lịch lớp
                       </button>
                     </div>
                   </div>
@@ -2287,108 +1742,48 @@ export function Landing({ data, user, onRegister, saveLocal, internal }) {
         </div>
       </section>
 
-      {/* CHÂN TRANG HỌC VIỆN (DARK OXFORD INSTITUTIONAL FOOTER) */}
-      <footer className="bg-[#071633] pb-10 pt-14 text-slate-300">
-        <div className="abc-wrap grid gap-10 md:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1.15fr_0.85fr]">
-          <div>
+      </main>
+
+      <footer className="bg-[var(--abc-deep)] py-10 text-slate-300">
+        <div className="abc-wrap grid items-start gap-x-10 gap-y-6 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)]">
+          <div className="sm:col-span-2 lg:col-span-1">
             <Logo light />
-            <p className="mt-3.5 text-sm leading-relaxed text-slate-300">
-              <strong className="font-bold text-white">{SITE.fullName}</strong> — Hệ thống đào tạo Tiếng Anh Thiếu nhi, Giao tiếp thực tế và Luyện thi IELTS cam kết chuẩn đầu ra tại {SITE.city}.
-            </p>
-            <div className="mt-4 space-y-1.5 text-xs text-slate-300">
-              {contact.tel && (
-                <p>
-                  Hotline học vụ:{' '}
-                  <a className="font-extrabold text-amber-300" href={contact.tel}>
-                    {contact.hotline}
-                  </a>
-                </p>
-              )}
-              <p>Giờ làm việc: {SITE.hours}</p>
+            <p className="mt-3 text-sm">{SITE.fullName} · {SITE.city}</p>
+            <p className="mt-1 text-sm">{SITE.hours}</p>
+          </div>
+          <nav aria-label="Liên kết cuối trang" className="grid justify-items-start gap-3.5 border-y border-white/15 py-5 text-sm sm:border-0 sm:py-0 lg:pt-2">
+            <div className="grid w-full max-w-[18rem] grid-cols-2 gap-x-4 gap-y-2">
+              {nav.map(([id, label]) => (
+                <a key={id} href={`#${id}`} onClick={jump(id)}>{label}</a>
+              ))}
             </div>
-          </div>
-
-          <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-white">Chương trình đào tạo</p>
-            <ul className="mt-3 space-y-2 text-sm">
-              {data.courses.map((c) => (
-                <li key={c.id}>
-                  <a
-                    href="#khoa-hoc"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setSelectedCourseId(c.id);
-                      scrollTo('khoa-hoc');
-                    }}
-                    className="text-slate-300 no-underline hover:text-white hover:underline"
-                  >
-                    {c.name}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-white">
-              Hệ thống cơ sở tại {SITE.city}
-            </p>
-            <ul className="mt-3 space-y-2.5 text-xs leading-relaxed">
-              {data.branches.map((b) => (
-                <li key={b.id}>
-                  <strong className="font-bold text-white">{b.name}:</strong> {b.address}
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-white">Cổng trực tuyến</p>
-            <ul className="mt-3 space-y-2.5 text-sm">
-              <li>
-                <a href="#lop-mo" onClick={jump('lop-mo')} className="text-slate-300 no-underline hover:text-white">
-                  Bảng lịch khai giảng
-                </a>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => openReg()}
-                  className="cursor-pointer text-left font-bold text-amber-300 hover:underline"
-                >
-                  Đăng ký học thử & Giữ chỗ 0đ
-                </button>
-              </li>
-              {internal && (
-                <li className="pt-1">
-                  <a
-                    href={user ? '#/app/dashboard' : '#/login'}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-extrabold text-white no-underline transition hover:bg-amber-400 hover:text-[#0b1f47]"
-                  >
-                    <Ic name="users-gear" weight="fill" className="text-amber-300" />
-                    <span>{user ? 'Hệ thống Quản trị trung tâm' : 'Đăng nhập Nội bộ / Giảng viên'}</span>
-                  </a>
-                </li>
-              )}
-            </ul>
+            {internal && <a href={user ? '#/app/dashboard' : '#/login'}>{user ? 'Quản trị' : 'Đăng nhập nội bộ'}</a>}
+          </nav>
+          <div className="text-sm lg:pt-2">
+            {branchHotlines.length > 0 ? (
+              <div>
+                <h2 className="font-bold text-white">Hotline các cơ sở</h2>
+                <ul className="mt-2 space-y-2 lg:max-w-xs">
+                  {branchHotlines.map(({ id, name, phone, href }) => (
+                    <li key={id}>
+                      <a href={href} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                        <span>{name}</span>
+                        <span className="whitespace-nowrap font-bold text-white tabular-nums">{phone}</span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : contact.tel && <a href={contact.tel}>Hotline {contact.hotline}</a>}
           </div>
         </div>
-
-        <div className="abc-wrap mt-10 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-6 pb-8 md:pr-20 text-xs text-slate-400">
-          <p>
-            © {new Date().getFullYear()} {SITE.fullName}. Học phí và lịch khai giảng được đồng bộ trực tiếp từ hệ thống quản lý đào tạo.
-          </p>
-          <nav className="flex flex-wrap gap-4 font-semibold">
-            {nav.map(([id, label]) => (
-              <a key={id} href={`#${id}`} onClick={jump(id)} className="text-slate-300 hover:text-white">
-                {label}
-              </a>
-            ))}
-          </nav>
+        <div className="abc-wrap mt-7 border-t border-white/15 pt-5 text-center text-xs">
+          © {new Date().getFullYear()} {SITE.name}
         </div>
       </footer>
 
       <ContactDock contact={contact} onRegister={() => openReg()} />
+      <AiAdvisorWidget data={data} onPlacementTest={onPlacementTest} />
     </div>
   );
 }

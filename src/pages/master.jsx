@@ -9,7 +9,7 @@ import { lookup } from '../lib/management.js';
 import { ProfileView } from '../forms.jsx';
 import { Head } from './pages.jsx';
 import { publicData } from '../lib/site-data.js';
-import { branchOfManager, isSystemManager } from '../lib/access.js';
+import { BRANCH_ROLES, branchOfManager, branchOfUser, isOwner } from '../lib/access.js';
 
 const teachingStaff = ['teachers', 'assistants'];
 /* Xuất dữ liệu công khai cho website tuyển sinh (chép tệp vào thư mục public/ rồi chạy npm run build:web) */
@@ -97,7 +97,7 @@ export function EditForm({ col, id }) {
         </div>
       )}
       {col === 'students' && <Fld label="Cơ sở quản lý hồ sơ">
-        <Sel name="branchId" defaultValue={branchOfManager(user) || r.branchId || ''} ph={branchOfManager(user) ? undefined : 'Chưa phân cơ sở'}
+        <Sel name="branchId" defaultValue={branchOfUser(user) || r.branchId || ''} ph={branchOfUser(user) ? undefined : 'Chưa phân cơ sở'}
           options={db.branches.map((b) => [b.id, b.name])} />
       </Fld>}
     </Form>
@@ -210,7 +210,9 @@ export function Students({ params }) {
     return { index, debts, reserved, classes };
   }, [db, ver]);
   const scope = (row) => (!filters.branch || row.branchId === filters.branch) && (!filters.term || row.termId === filters.term) && (!filters.course || row.courseId === filters.course);
+  const inBranch = Boolean(branchOfUser(user));
   const rows = db.students.filter((student) => {
+    if (inBranch && student.sharedAcrossBranches) return false;
     if (!matchesStudent(student, q) || (filters.level && student.level !== filters.level) || (filters.status && student.status !== filters.status)) return false;
     const ens = (index.get(student.id) || []).filter(({ cls }) => scope(cls));
     if (filters.study === 'studying') return ens.some(({ e, cls }) => e.status === 'Đã xác nhận' && cls.status === 'Đang học');
@@ -220,7 +222,7 @@ export function Students({ params }) {
     const inScope = ens.length > 0 || (!filters.term && !filters.course && (!filters.branch || student.branchId === filters.branch));
     if (filters.study === 'unassigned') return inScope && !ens.some(({ e }) => R.LIVE.includes(e.status));
     return inScope;
-  });
+  }).sort((a, b) => (a.code || '').localeCompare(b.code || '', undefined, { numeric: true }));
   const currentClasses = (student) => [...new Set((index.get(student.id) || [])
     .filter(({ e, cls }) => scope(cls) && e.status === 'Đã xác nhận' && cls.status === 'Đang học')
     .map(({ e }) => classes.get(e.classId).code))].join(', ');
@@ -277,9 +279,9 @@ export function Master() {
 }
 
 /* ---------- Nhân viên (tài khoản đăng nhập) ---------- */
-function StaffForm({ id, branchId }) {
+function StaffForm({ id, branchId, defaultRole }) {
   const { db, user } = useStore();
-  const r = id ? by(db, 'users', id) : { role: branchId ? 'manager' : 'enroll', branchId };
+  const r = id ? by(db, 'users', id) : { role: defaultRole || (branchId ? 'manager' : 'enroll'), branchId };
   const [role, setRole] = useState(r.role);
   return (
     <Form title={id ? 'Sửa tài khoản nhân viên' : 'Thêm nhân viên'} confirm={id ? 'Bạn có chắc chắn muốn lưu thay đổi này?' : null} onSubmit={(fd) => R.saveUser(db, user, id, Object.fromEntries(fd))}>
@@ -289,13 +291,12 @@ function StaffForm({ id, branchId }) {
         <Fld label="Vai trò"><Sel required name="role" value={role} onChange={(e) => setRole(e.target.value)} options={Object.entries(ROLE)} /></Fld>
         <Fld label={id && !r.pendingSetup ? 'Mật khẩu mới (để trống = giữ nguyên)' : 'Mật khẩu (tối thiểu 6 ký tự)'}><In required={!id || r.pendingSetup} minLength={6} name="password" type="password" autoComplete="new-password" /></Fld>
       </Row2>
-      {role === 'manager' && <Fld label="Phạm vi quản lý">
-        <Sel name="branchId" defaultValue={r.branchId || ''} options={[['', 'Toàn hệ thống'], ...db.branches.map((b) => [
-          b.id, b.name + (db.users.some((x) => x.id !== id && branchOfManager(x) === b.id) ? ' · Đã có quản lý' : ''),
+      {BRANCH_ROLES.includes(role) && <Fld label="Cơ sở phụ trách">
+        <Sel key={role} name="branchId" required={role === 'manager'} defaultValue={r.branchId || ''} options={[['', role === 'manager' ? 'Chọn cơ sở' : 'Toàn hệ thống'], ...db.branches.map((b) => [
+          b.id, b.name + (role === 'manager' && db.users.some((x) => x.id !== id && branchOfManager(x) === b.id) ? ' · Đã có quản lý' : ''),
         ])]} />
       </Fld>}
       {role === 'teacher' && <Fld label="Gắn với giáo viên (để giáo viên chỉ thấy lịch dạy của mình)"><Sel required name="teacherId" defaultValue={r.teacherId} ph="— Chọn giáo viên —" options={db.teachers.map((t) => [t.id, `${t.name} (${t.code})`])} /></Fld>}
-      {role === 'manager' && <p className="text-sm text-slate-500">Chọn cơ sở để giới hạn dữ liệu và nghiệp vụ cho tài khoản này. Tài khoản toàn hệ thống quản lý nhân viên, danh mục chung và sao lưu.</p>}
     </Form>
   );
 }
@@ -351,7 +352,7 @@ function ManagerSetupForm() {
 
 export function Staff() {
   const { db, user, act, openModal } = useStore(), ask = useAsk();
-  if (!isSystemManager(user)) return <Note>Chỉ quản lý toàn hệ thống được quản lý tài khoản nhân viên.</Note>;
+  if (!isOwner(user)) return <Note>Chủ trung tâm quản lý tài khoản nhân viên.</Note>;
   return (
     <>
       <Head title="Nhân viên">
@@ -371,7 +372,7 @@ export function Staff() {
       })} />
       <H3>Tài khoản nhân viên</H3>
       <Table head={['Họ tên', 'Tên đăng nhập', 'Vai trò', 'Cơ sở phụ trách', 'Giáo viên liên kết', '']} rows={db.users.map((u) => (
-        <tr key={u.id}><td className="font-semibold">{u.name}{u.id === user.id && <span className="ml-2"><Badge t="Bạn" c="blue" /></span>}</td><td>{u.username}</td><td><Badge t={branchOfManager(u) ? 'Quản lý cơ sở' : ROLE[u.role]} c="gray" /></td><td>{branchOfManager(u) ? by(db, 'branches', u.branchId).name : isSystemManager(u) ? 'Toàn hệ thống' : '—'}</td><td>{u.teacherId ? by(db, 'teachers', u.teacherId).name : '—'}</td>
+        <tr key={u.id}><td className="font-semibold">{u.name}{u.id === user.id && <span className="ml-2"><Badge t="Bạn" c="blue" /></span>}</td><td>{u.username}</td><td><Badge t={ROLE[u.role]} c="gray" /></td><td>{branchOfUser(u) ? by(db, 'branches', u.branchId).name : u.role !== 'teacher' ? 'Toàn hệ thống' : '—'}</td><td>{u.teacherId ? by(db, 'teachers', u.teacherId).name : '—'}</td>
           <td><div className="flex gap-1.5"><Btn v="ghost" sm onClick={() => openModal(<StaffForm id={u.id} />)}>Sửa</Btn>
             <Btn v="ghost" sm onClick={() => ask({ title: 'Bạn có chắc chắn muốn xóa tài khoản?', message: `Tài khoản “${u.username}” (${u.name}) sẽ bị xóa và không thể đăng nhập nữa.`, ok: 'Xóa', danger: true, onConfirm: () => act(() => R.deleteUser(db, user, u.id)) })}>Xóa</Btn></div></td></tr>
       ))} />

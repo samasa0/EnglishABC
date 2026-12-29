@@ -4,24 +4,41 @@ import { auditCriteria, matchesAudit, normalizeAudit, recordAudit, recoverLegacy
 import { vnWords } from './util.js';
 import { parseLeadRows } from './leads-import.js';
 import { publicData } from './site-data.js';
+import { placementPublicClasses, placementQuestions, scorePlacementTest } from './placement-test.js';
 import { makeLockout, MAX_USER, MAX_ALL, LOCK_MS, WINDOW_MS } from './lockout.js';
-import { canPage, branchOfManager, isSystemManager } from './access.js';
+import { canPage, branchOfManager, branchOfUser, isOwner } from './access.js';
 import { branchView, mergeBranchView } from './branch-db.js';
 import { validateBackup } from './backup-data.js';
-import { enrollmentSeats, listRequests, matchesStudent, newestClasses, pendingCancellationIds, planEnrollmentImport } from './enrollment-tools.js';
+import { enrollmentClassOptions, enrollmentSeats, listRequests, matchesStudent, newestClasses, pendingCancellationIds, planEnrollmentImport } from './enrollment-tools.js';
 /* tests.js – ca kiểm thử bám theo luật nghiệp vụ (chạy trong trang "Kiểm thử" hoặc bằng node run-tests.js).
  * Mỗi ca chạy trên một CSDL mới, không ảnh hưởng dữ liệu thật. */
 const Tests = (() => {
-  const S = { id: 'sys', name: 'QL', role: 'manager' };
+  const S = { id: 'm', name: 'QL', role: 'manager', branchId: 'br1' };
+  const S2 = { id: 'm2', name: 'QL2', role: 'manager', branchId: 'br2' };
+  const mgrFor = (branchId) => ({ ...S, branchId });
+  const OWNER = { id: 'owner', name: 'Owner', role: 'owner' };
   const ENR = { id: 'e', name: 'GhiDanh', role: 'enroll' };
   const TCH = { id: 't', name: 'GV', role: 'teacher', teacherId: 'gv1' };
   const ACC = { id: 'a', name: 'KT', role: 'accountant' };
+  const teacherFor = (db, sessionId) => ({ ...TCH, teacherId: R.by(db, 'sessions', sessionId).teacherId });
+  const deciderFor = (db, id) => {
+    const request = R.by(db, 'requests', id), enrollment = R.by(db, 'enrollments', request.data.enrollmentId);
+    const branchId = R.by(db, 'classes', enrollment.classId).branchId;
+    return R.canDecideRequest(db, OWNER, request) ? OWNER : { ...S, branchId };
+  };
+  const approve = (db, id, note) => R.approve(db, deciderFor(db, id), id, note);
+  const reject = (db, id, note) => R.reject(db, deciderFor(db, id), id, note);
 
   const fresh = () => Seed.minimal();
+  const staffAt = (db, role, branchId) => {
+    R.saveUser(db, OWNER, null, { name: `${role} ${branchId}`, username: `${role}_${branchId}`, role, branchId, password: 'demo-test' });
+    return db.users.at(-1);
+  };
   const sched = (db, o = {}) => ({ weekdays: [2, 4], start: '18:00', end: '19:30', roomId: 'br1r1', teacherId: 'gv1', startDate: db.terms[1].start, ...o });
   const mkClass = (db, { course = 'co2', branch = 'br1', term = db.terms[1], maxStudents, open = true, s = {} } = {}) => {
-    const c = R.createClass(db, S, { courseId: course, branchId: branch, termId: term.id, maxStudents });
-    R.setSchedule(db, S, c.id, sched(db, { startDate: term.start, ...s })); if (open) R.openRegistration(db, S, c.id); return c;
+    const mgr = { ...S, branchId: branch };
+    const c = R.createClass(db, mgr, { courseId: course, branchId: branch, termId: term.id, maxStudents });
+    R.setSchedule(db, mgr, c.id, sched(db, { startDate: term.start, ...s })); if (open) R.openRegistration(db, mgr, c.id); return c;
   };
   const fill = (db, c, n, paid = true, from = 0) => {
     for (let i = from; i < from + n; i++) {
@@ -104,6 +121,65 @@ const Tests = (() => {
       eq(db.enrollments.length, 1, 'Xem trước không ghi danh');
       throws(() => planEnrollmentImport(db, c.id, [['Họ tên'], [st.name]]), /cột Mã học viên/, Error);
     }],
+    ['PLACEMENT-CLASSES', 'Gợi ý lớp đúng khóa, cùng trình độ và loại lớp hết chỗ hoặc trùng lịch', () => {
+      const db = fresh(), date = U.addDays(U.today(), 7);
+      const addClass = (id, courseId, overrides = {}) => {
+        const cls = { id, code: id, courseId, branchId: 'br1', termId: db.terms[1].id, startDate: date,
+          status: 'Mở đăng ký', ...overrides };
+        db.classes.push(cls);
+        return cls;
+      };
+      const fallback = addClass('same-level', 'co5');
+      const otherBranch = addClass('other-branch', 'co6', { branchId: 'br2' });
+      const exact = addClass('exact', 'co6', { startDate: U.addDays(date, 1) });
+      const full = addClass('full', 'co6', { maxStudents: 1 });
+      addClass('draft', 'co6', { status: 'Nháp' });
+      const unrelated = addClass('other-level', 'co2');
+      for (const cls of [exact, unrelated]) {
+        db.sessions.push({ id: cls.id + '-1', classId: cls.id, no: 1, date: exact.startDate, start: '18:00', end: '19:30' });
+      }
+      R.enroll(db, ENR, 'hv2', full.id);
+      const options = { placement: { courseId: 'co6', level: 'B2' }, branchId: 'br1', suggestionsOnly: true };
+      const offered = (settings) => enrollmentClassOptions(db, settings).map(({ cls }) => cls.id).join(',');
+      eq(offered(options), [exact.id, otherBranch.id, fallback.id].join(','), 'Xem trước khi có hồ sơ');
+      R.enroll(db, ENR, 'hv1', unrelated.id);
+      eq(offered({ ...options, studentId: 'hv1' }), [otherBranch.id, fallback.id].join(','), 'Bỏ lớp trùng lịch sau khi liên kết hồ sơ');
+      eq(offered({ ...options, placement: { level: 'C1' } }), '', 'Không đề xuất lớp khác trình độ khi hết lựa chọn');
+      eq(offered({ ...options, suggestionsOnly: false }).includes(unrelated.id), true, 'Danh sách đăng ký vẫn có các lớp đủ điều kiện khác');
+      eq(db.enrollments.length, 2, 'Gợi ý không tự ghi danh');
+    }],
+    ['PLACEMENT-WEB', 'Chấm bài đầu vào và chỉ gợi ý lớp công khai còn chỗ đúng trình độ', () => {
+      const correct = placementQuestions.map((q) => q.answer);
+      const wrong = placementQuestions.map((q) => (q.answer + 1) % q.options.length);
+      eq(scorePlacementTest(correct.slice(0, -1)), null, 'Chưa hoàn tất bài');
+      eq(scorePlacementTest(wrong).level, 'A1', 'Điểm thấp gợi ý lớp nền tảng');
+      eq(scorePlacementTest(correct).level, 'B2', 'Đạt các nhóm câu hỏi theo thứ tự trình độ');
+      eq(scorePlacementTest(correct).mistakes.length, 0, 'Bài đúng hết không có câu cần xem lại');
+      const result = scorePlacementTest([...correct.slice(0, 6), ...wrong.slice(6, 9), ...correct.slice(9)]);
+      eq(result.correct, 9);
+      eq(result.level, 'A2', 'Điểm nhóm cao chưa bù cho phần nền tảng chưa đạt');
+      for (const topic of ['grammar', 'vocabulary', 'reading']) {
+        eq(result.byTopic[topic].correct, 3, 'Chấm đúng theo nhóm nội dung');
+        eq(result.byTopic[topic].total, 4, 'Mỗi nhóm có bốn câu');
+      }
+      eq(result.mistakes.map(({ index }) => index).join(','), '6,7,8', 'Chỉ giải thích các câu làm sai');
+      eq(result.mistakes[0].selected, wrong[6], 'Giữ đúng đáp án đã chọn để đối chiếu');
+      eq(placementQuestions.every((q) => !!q.explanation), true, 'Mọi câu hỏi có giải thích');
+
+      const data = { branches: [{ id: 'br1' }, { id: 'br2' }], courses: [
+        { id: 'a2', level: 2 }, { id: 'a2-focus', level: 2 }, { id: 'b1', level: 3 },
+      ], classes: [
+        { id: 'other-branch', courseId: 'a2', branchId: 'br2', seats: 4, startDate: '2026-12-10' },
+        { id: 'preferred-course', courseId: 'a2-focus', branchId: 'br1', seats: 2, startDate: '2026-12-20' },
+        { id: 'same-branch', courseId: 'a2', branchId: 'br1', seats: 6, startDate: '2026-12-10' },
+        { id: 'expired', courseId: 'a2', branchId: 'br1', seats: 6, startDate: '2026-12-02' },
+        { id: 'full', courseId: 'a2', branchId: 'br1', seats: 0, startDate: '2026-12-12' },
+        { id: 'other-level', courseId: 'b1', branchId: 'br1', seats: 5, startDate: '2026-12-10' },
+      ] };
+      const matches = placementPublicClasses(data, { courseLevel: result.courseLevel, branchId: 'br1', courseId: 'a2-focus', today: '2026-12-05' });
+      eq(matches.map(({ cls }) => cls.id).join(','), 'preferred-course,same-branch,other-branch');
+      eq(data.classes[0].id, 'other-branch', 'Không đổi thứ tự lịch công khai');
+    }],
     ['REQUEST-QUEUE', 'Ưu tiên đơn chờ duyệt và tìm theo học viên, hai lớp hoặc hai đợt của đơn chuyển lớp', () => {
       const db = fresh(), source = mkClass(db, { term: db.terms[0] });
       const target = mkClass(db, { term: db.terms[1], s: { roomId: 'br1r2', teacherId: 'gv3' } });
@@ -114,7 +190,7 @@ const Tests = (() => {
       const rejected = withDate('2026-11-02', () => {
         const e = R.enroll(db, ENR, 'hv2', source.id);
         const r = R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'Đổi kế hoạch');
-        return R.reject(db, S, r.id, 'Học viên tiếp tục học');
+        return reject(db, r.id, 'Học viên tiếp tục học');
       });
       const cancel = withDate('2026-11-03', () => {
         const e = R.enroll(db, ENR, 'hv3', source.id);
@@ -138,15 +214,15 @@ const Tests = (() => {
       throws(() => R.approve(db, ENR, first.id), /không có quyền/);
       eq(R.live(db, c.id).length, 1);
       R.addPayment(db, ACC, e.id, { amount: 100000, method: 'Tiền mặt' });
-      R.reject(db, S, first.id, 'Chờ học viên xác nhận lại');
+      reject(db, first.id, 'Chờ học viên xác nhận lại');
       eq(pendingCancellationIds(db).has(e.id), false);
       const second = request();
-      R.approve(db, S, second.id);
+      approve(db, second.id);
       eq(R.by(db, 'enrollments', e.id).status, 'Đã hủy');
       eq(pendingCancellationIds(db).has(e.id), false);
       eq(R.live(db, c.id).length, 0);
       eq(R.by(db, 'students', e.studentId).balance, 100000);
-      throws(() => R.approve(db, S, second.id), /đã được xử lý/);
+      throws(() => approve(db, second.id), /đã được xử lý/);
       eq(R.by(db, 'students', e.studentId).balance, 100000);
     }],
     ['HOLD-DEADLINE', 'Hạn giữ chỗ dùng chung cho bảng việc và tự hủy, kể cả khi có đơn hủy đang chờ', () => {
@@ -201,8 +277,8 @@ const Tests = (() => {
     }],
     ['BR-03', 'Trùng giáo viên (khác phòng): không được lưu lịch', () => {
       const db = fresh(); mkClass(db);
-      const c2 = R.createClass(db, S, { courseId: 'co3', branchId: 'br2', termId: db.terms[1].id });
-      throws(() => R.setSchedule(db, S, c2.id, sched(db, { roomId: 'br2r1' })), /giáo viên/);
+      const c2 = R.createClass(db, S2, { courseId: 'co3', branchId: 'br2', termId: db.terms[1].id });
+      throws(() => R.setSchedule(db, S2, c2.id, sched(db, { roomId: 'br2r1' })), /giáo viên/);
     }],
     ['BR-03', 'Cùng phòng nhưng khác giờ: lưu được', () => {
       const db = fresh(); mkClass(db);
@@ -226,12 +302,12 @@ const Tests = (() => {
       const db = fresh(), c = mkClass(db); fill(db, c, CFG.minStudents); R.confirmOpen(db, S, c.id);
       R.sessions(db, c.id).slice(0, 6).forEach((s) => { s.held = true; });
       const e = R.confirmed(db, c.id)[0], r = R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'ốm');
-      R.approve(db, S, r.id); eq(e.status, 'Bảo lưu'); eq(db.reservations[0].credit, Math.round(e.fee * 18 / 24), 'Học phí bảo lưu');
+      approve(db, r.id); eq(e.status, 'Bảo lưu'); eq(db.reservations[0].credit, Math.round(e.fee * 18 / 24), 'Học phí bảo lưu');
     }],
     ['BR-06', 'Học lại sau bảo lưu: học phí bảo lưu được trừ vào lớp mới', () => {
       const db = fresh(), c = mkClass(db); fill(db, c, CFG.minStudents); R.confirmOpen(db, S, c.id);
       R.sessions(db, c.id).slice(0, 6).forEach((s) => { s.held = true; });
-      const e = R.confirmed(db, c.id)[0]; R.approve(db, S, R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'ốm').id);
+      const e = R.confirmed(db, c.id)[0]; approve(db, R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'ốm').id);
       const c2 = mkClass(db, { s: { start: '08:00', end: '09:30' } });
       const n = R.resume(db, ENR, db.reservations[0].id, c2.id); eq(R.paid(db, n.id), db.reservations[0].credit, 'Đã chuyển vào'); eq(db.reservations[0].status, 'Đã học lại');
     }],
@@ -246,20 +322,20 @@ const Tests = (() => {
       const r = R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'đổi chi nhánh');
       fill(db, b, CFG.maxStudents, false, 50);
       const snap = JSON.stringify(db);
-      throws(() => R.approve(db, S, r.id), /hết chỗ/);
+      throws(() => approve(db, r.id), /hết chỗ/);
       eq(JSON.stringify(db), snap, 'CSDL sau khi chuyển lớp thất bại'); eq(e.status, 'Đã xác nhận'); eq(R.paid(db, e.id), paidBefore, 'Học phí');
     }],
     ['BR-08', 'Chuyển sang lớp rẻ hơn: phần chênh lệch cộng vào số dư học viên', () => {
       const db = fresh(), a = mkClass(db, { course: 'co6' }), b = mkClass(db, { course: 'co5', s: { roomId: 'br1r2', teacherId: 'gv3' } });
       fill(db, a, 1, true); const e = db.enrollments[0];
-      R.approve(db, S, R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'đổi khóa').id);
+      approve(db, R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'đổi khóa').id);
       const st = R.by(db, 'students', e.studentId); eq(e.status, 'Đã chuyển lớp'); eq(st.balance, 6200000 - 4900000, 'Số dư');
       const n = db.enrollments.find((x) => x.transferredFrom === e.id); eq(n.status, 'Đã xác nhận'); eq(R.due(db, n), 0, 'Còn nợ');
     }],
     ['BR-08', 'Chuyển sang lớp đắt hơn: học viên còn phải đóng thêm phần chênh lệch', () => {
       const db = fresh(), a = mkClass(db, { course: 'co5' }), b = mkClass(db, { course: 'co6', s: { roomId: 'br1r2', teacherId: 'gv3' } });
       fill(db, a, 1, true); const e = db.enrollments[0];
-      R.approve(db, S, R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'nâng cấp').id);
+      approve(db, R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'nâng cấp').id);
       const n = db.enrollments.find((x) => x.transferredFrom === e.id); eq(R.due(db, n), 6200000 - 4900000, 'Còn phải đóng');
     }],
     ['BR-09', 'Học bù: chỉ khi vắng, cùng khóa, lớp khác; tối đa số buổi quy định', () => {
@@ -270,8 +346,8 @@ const Tests = (() => {
       const [m1, m2, m3] = R.sessions(db, a.id).slice(0, 3), tg2 = R.sessions(db, b.id); // lấy lại sau khi CSDL được khôi phục
       [m1, m2, m3].forEach((s) => { s.held = true; db.attendance.push({ id: 'a' + s.id, sessionId: s.id, enrollmentId: e.id, studentId: e.studentId, status: 'Vắng' }); });
       tg2.forEach((s) => { s.date = U.addDays(U.today(), s.no); }); // đưa buổi học bù về tương lai
-      R.approve(db, S, R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: m1.id, targetSessionId: tg2[0].id }, 'x').id);
-      R.approve(db, S, R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: m2.id, targetSessionId: tg2[1].id }, 'x').id);
+      approve(db, R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: m1.id, targetSessionId: tg2[0].id }, 'x').id);
+      approve(db, R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: m2.id, targetSessionId: tg2[1].id }, 'x').id);
       throws(() => R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: m3.id, targetSessionId: tg2[2].id }, 'x'), /tối đa/);
     }],
     ['NFR-01', 'Giáo viên không có quyền duyệt yêu cầu', () => {
@@ -315,8 +391,8 @@ const Tests = (() => {
       fill(db, b, 1, false); R.cancelClass(db, S, b.id); throws(() => R.deleteClass(db, S, b.id), /dữ liệu đăng ký/);
       throws(() => R.deleteClass(db, ENR, 'x'), /không có quyền/);
     }],
-    ['FR-13', 'Tài khoản nhân viên: thêm, trùng tên đăng nhập, không xóa mình / quản lý cuối cùng', () => {
-      const db = fresh(), me = db.users.find((x) => x.role === 'manager');
+    ['FR-13', 'Tài khoản nhân viên: thêm, trùng tên đăng nhập, bảo vệ tài khoản chủ trung tâm', () => {
+      const db = fresh(), me = db.users.find(isOwner);
       R.saveUser(db, me, null, { name: 'Nhân viên mới', username: 'nv.moi', role: 'enroll', password: 'abcdef' });
       throws(() => R.saveUser(db, me, null, { name: 'Trùng', username: 'nv.moi', role: 'enroll', password: 'abcdef' }), /đã tồn tại/);
       throws(() => R.saveUser(db, me, null, { name: 'Yếu', username: 'matkhau', role: 'enroll', password: '123' }), /Mật khẩu/);
@@ -337,7 +413,7 @@ const Tests = (() => {
       const db = fresh(), a = mkClass(db), b = mkClass(db, { course: 'co3', branch: 'br2', s: { roomId: 'br2r1', teacherId: 'gv3', start: '20:00', end: '21:30' } });
       db.students.push({ id: 'h', code: 'H', name: 'H', level: 'A1', balance: 0, status: 'Hoạt động' });
       R.enroll(db, ENR, 'h', a.id); R.enroll(db, ENR, 'h', b.id);
-      throws(() => R.setSchedule(db, S, b.id, sched(db, { roomId: 'br2r1', teacherId: 'gv3', start: '18:30', end: '20:00' })), /trùng lịch/);
+      throws(() => R.setSchedule(db, S2, b.id, sched(db, { roomId: 'br2r1', teacherId: 'gv3', start: '18:30', end: '20:00' })), /trùng lịch/);
       eq(R.by(db, 'classes', b.id).start, '20:00', 'Giờ lớp B vẫn là lịch cũ');
     }],
     ['B03', 'Kết thúc lớp vẫn thu được học phí còn nợ của đăng ký đã hoàn thành', () => {
@@ -355,7 +431,7 @@ const Tests = (() => {
     ['B05', 'Lớp chưa xác nhận mở: không điểm danh được', () => {
       const db = fresh(), c = mkClass(db); fill(db, c, 2);
       const s = R.sessions(db, c.id)[0]; s.date = U.addDays(U.today(), -1); dateEnrollments(db, 30);
-      throws(() => R.markAttendance(db, S, s.id, R.attendees(db, s.id).map((a) => ({ enrollmentId: a.e.id, status: 'Có mặt' }))), /chưa được xác nhận mở/);
+      throws(() => R.markAttendance(db, teacherFor(db, s.id), s.id, R.attendees(db, s.id).map((a) => ({ enrollmentId: a.e.id, status: 'Có mặt' }))), /chưa được xác nhận mở/);
     }],
     ['B06', 'Chuyển lớp áp dụng đủ luật ghi danh: không để học viên có 2 đăng ký cùng khóa trong cùng đợt', () => {
       const db = fresh(), t0 = db.terms[0];
@@ -378,7 +454,7 @@ const Tests = (() => {
       const e = R.confirmed(db, a.id)[0], [m1, m2] = R.sessions(db, a.id);
       [m1, m2].forEach((s) => { s.held = true; db.attendance.push({ id: 'a' + s.id, sessionId: s.id, enrollmentId: e.id, studentId: e.studentId, status: 'Vắng' }); });
       const day = U.addDays(U.today(), 3); [R.sessions(db, b.id)[0], R.sessions(db, c.id)[0]].forEach((s) => { s.date = day; });
-      R.approve(db, S, R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: m1.id, targetSessionId: R.sessions(db, b.id)[0].id }, 'x').id);
+      approve(db, R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: m1.id, targetSessionId: R.sessions(db, b.id)[0].id }, 'x').id);
       throws(() => R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: m2.id, targetSessionId: R.sessions(db, c.id)[0].id }, 'x'), /trùng lịch/);
     }],
     ['B08', 'Buổi vắng của học viên B vẫn chọn được dù học viên A đã xin bù cùng buổi', () => {
@@ -394,7 +470,7 @@ const Tests = (() => {
       const db = fresh(), c = mkClass(db); fill(db, c, CFG.minStudents); R.confirmOpen(db, S, c.id);
       dateEnrollments(db, 60);
       const [s1] = R.sessions(db, c.id); s1.date = U.addDays(U.today(), -5);
-      const e = R.confirmed(db, c.id)[0]; R.markAttendance(db, S, s1.id, R.attendees(db, s1.id).map((a) => ({ enrollmentId: a.e.id, status: 'Có mặt' })));
+      const e = R.confirmed(db, c.id)[0]; R.markAttendance(db, teacherFor(db, s1.id), s1.id, R.attendees(db, s1.id).map((a) => ({ enrollmentId: a.e.id, status: 'Có mặt' })));
       R.by(db, 'enrollments', e.id).status = 'Đã chuyển lớp';
       eq(R.attendees(db, s1.id).some((a) => a.e.id === e.id), true, 'Học viên đã chuyển lớp vẫn có trong buổi cũ');
       fill(db, c, 1, true, 500); // học viên mới ghi danh hôm nay
@@ -410,7 +486,7 @@ const Tests = (() => {
     ['B11', 'Phiếu bảo lưu hết hạn: học lại bị chặn và trạng thái Hết hạn được ghi nhận bởi syncExpiry', () => {
       const db = fresh(), c = mkClass(db); fill(db, c, CFG.minStudents); R.confirmOpen(db, S, c.id);
       R.sessions(db, c.id).slice(0, 2).forEach((s) => { s.held = true; });
-      const e = R.confirmed(db, c.id)[0]; R.approve(db, S, R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'ốm').id);
+      const e = R.confirmed(db, c.id)[0]; approve(db, R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'ốm').id);
       db.reservations[0].expires = U.addDays(U.today(), -1); const c2 = mkClass(db, { s: { start: '08:00', end: '09:30' } });
       throws(() => R.resume(db, ENR, db.reservations[0].id, c2.id), /hết hạn/);
       eq(R.syncExpiry(db), 1, 'Số phiếu được cập nhật'); eq(db.reservations[0].status, 'Hết hạn');
@@ -425,9 +501,9 @@ const Tests = (() => {
     }],
     ['B18', 'Sửa danh mục đang dùng: không đổi chi nhánh của phòng có lịch, không đổi số buổi khóa đã có lớp', () => {
       const db = fresh(); mkClass(db);
-      throws(() => R.saveMaster(db, S, 'rooms', 'br1r1', { branchId: 'br2', name: 'P101', capacity: 24 }), /có lịch học/);
-      throws(() => R.saveMaster(db, S, 'courses', 'co2', { code: 'A1', name: 'A1', level: 1, fee: 3600000, sessions: 12 }), /đã có lớp/);
-      R.saveMaster(db, S, 'courses', 'co2', { code: 'A1', name: 'Giao tiếp A1 mới', level: 1, fee: 3700000, sessions: 24 });
+      throws(() => R.saveMaster(db, OWNER, 'rooms', 'br1r1', { branchId: 'br2', name: 'P101', capacity: 24 }), /có lịch học/);
+      throws(() => R.saveMaster(db, OWNER, 'courses', 'co2', { code: 'A1', name: 'A1', level: 1, fee: 3600000, sessions: 12 }), /đã có lớp/);
+      R.saveMaster(db, OWNER, 'courses', 'co2', { code: 'A1', name: 'Giao tiếp A1 mới', level: 1, fee: 3700000, sessions: 24 });
       eq(R.by(db, 'courses', 'co2').fee, 3700000, 'Học phí');
     }],
     ['B19', 'Danh mục: tên toàn dấu cách, ngày/điện thoại/số sai bị từ chối; hợp lệ thì lưu', () => {
@@ -435,27 +511,27 @@ const Tests = (() => {
       throws(() => R.saveMaster(db, ENR, 'students', null, { ...ok, name: '   ' }), /họ và tên/i);
       throws(() => R.saveMaster(db, ENR, 'students', null, { ...ok, phone: 'abc' }), /Điện thoại/);
       throws(() => R.saveMaster(db, ENR, 'students', null, { ...ok, dob: '2000-13-40' }), /Ngày sinh/);
-      throws(() => R.saveMaster(db, S, 'courses', null, { code: 'X', name: 'X', level: 1, fee: -5, sessions: 24 }), /Học phí/);
+      throws(() => R.saveMaster(db, OWNER, 'courses', null, { code: 'X', name: 'X', level: 1, fee: -5, sessions: 24 }), /Học phí/);
       const n = db.students.length; R.saveMaster(db, ENR, 'students', null, ok); eq(db.students.length, n + 1, 'Số học viên');
       throws(() => R.saveMaster(db, ENR, 'courses', null, { code: 'X', name: 'X', level: 1, fee: 1000, sessions: 24 }), /không có quyền/);
     }],
     ['POL-01', 'Hủy đăng ký giữa chừng: hoàn tiền = đã đóng − giá trị buổi đã học, ghi sổ số dư', () => {
       const { db, c } = active(); R.sessions(db, c.id).slice(0, 6).forEach((s) => { s.held = true; });
       const e = R.confirmed(db, c.id)[0];
-      R.approve(db, S, R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'chuyển nhà').id);
+      approve(db, R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'chuyển nhà').id);
       eq(R.by(db, 'enrollments', e.id).status, 'Đã hủy'); eq(R.by(db, 'students', e.studentId).balance, Math.round(e.fee * 18 / 24), 'Số dư');
       eq(db.ledger.length, 1, 'Số dòng sổ số dư'); eq(db.ledger[0].amount, Math.round(e.fee * 18 / 24), 'Số tiền ghi sổ');
     }],
     ['POL-02', 'Hủy đăng ký ở lớp chưa khai giảng: hoàn đủ học phí đã đóng', () => {
       const db = fresh(), c = mkClass(db); fill(db, c, 1, true); const e = db.enrollments[0];
-      R.approve(db, S, R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'đổi ý').id);
+      approve(db, R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'đổi ý').id);
       eq(R.by(db, 'students', e.studentId).balance, e.fee, 'Số dư');
     }],
     ['POL-03', 'Chuyển lớp sau khi đã học dở: chỉ chuyển phần tiền chưa dùng cho buổi đã học', () => {
       const { db, c } = active(), b = mkClass(db, { branch: 'br2', s: { roomId: 'br2r1', teacherId: 'gv3' } });
       R.sessions(db, c.id).slice(0, 12).forEach((s) => { s.held = true; });
       const e = R.confirmed(db, c.id)[0];
-      R.approve(db, S, R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'đổi chi nhánh').id);
+      approve(db, R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'đổi chi nhánh').id);
       const n = db.enrollments.find((x) => x.transferredFrom === e.id);
       eq(R.paid(db, n.id), e.fee / 2, 'Tiền chuyển sang'); eq(R.due(db, n), e.fee / 2, 'Còn phải đóng ở lớp mới');
     }],
@@ -463,15 +539,15 @@ const Tests = (() => {
       const db = fresh(), c = mkClass(db); fill(db, c, CFG.minStudents - 1); fill(db, c, 1, false, 200);
       const e = db.enrollments[db.enrollments.length - 1]; R.addPayment(db, ACC, e.id, { amount: e.fee / 2, method: 'Tiền mặt' });
       R.confirmOpen(db, S, c.id); R.sessions(db, c.id).slice(0, 12).forEach((s) => { s.held = true; });
-      R.approve(db, S, R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'bận').id); eq(db.reservations[0].credit, 0, 'Tiền giữ lại');
+      approve(db, R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'bận').id); eq(db.reservations[0].credit, 0, 'Tiền giữ lại');
     }],
     ['POL-05', 'Hủy đăng ký / bảo lưu / chuyển lớp: các buổi học bù đã xin tự hủy', () => {
       const { db, c: a } = active(), b = mkClass(db, { branch: 'br2', s: { roomId: 'br2r1', teacherId: 'gv3' } }); fill(db, b, CFG.minStudents, true, 100); R.confirmOpen(db, S, b.id);
       const e = R.confirmed(db, a.id)[0], s1 = R.sessions(db, a.id)[0]; s1.held = true;
       db.attendance.push({ id: 'a1', sessionId: s1.id, enrollmentId: e.id, studentId: e.studentId, status: 'Vắng' });
       const tg = R.sessions(db, b.id)[0]; tg.date = U.addDays(U.today(), 2);
-      const mk = R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: s1.id, targetSessionId: tg.id }, 'x'); R.approve(db, S, mk.id);
-      R.approve(db, S, R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'x').id);
+      const mk = R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: s1.id, targetSessionId: tg.id }, 'x'); approve(db, mk.id);
+      approve(db, R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'x').id);
       eq(R.by(db, 'requests', mk.id).status, 'Đã hủy', 'Yêu cầu học bù');
     }],
     ['POL-06', 'Học bù giữ chỗ ngay khi gửi yêu cầu (yêu cầu đang chờ cũng chiếm chỗ)', () => {
@@ -531,10 +607,10 @@ const Tests = (() => {
     }],
     ['TERM', 'Đợt đào tạo linh hoạt thời lượng (3, 6, 9, 12 tháng hoặc tùy chọn) nhưng ngày kết thúc phải sau ngày bắt đầu', () => {
       const db = fresh(), base = { code: 'Q9-30', name: 'Đợt thử', start: '2030-01-01' };
-      throws(() => R.saveMaster(db, S, 'terms', null, { ...base, end: '2030-01-01' }), /sau ngày bắt đầu/);
-      throws(() => R.saveMaster(db, S, 'terms', null, { ...base, end: '2029-12-31' }), /sau ngày bắt đầu/);
-      R.saveMaster(db, S, 'terms', null, { ...base, end: '2030-06-30' });
-      R.saveMaster(db, S, 'terms', null, { code: 'Y-31', name: 'Đợt cả năm', start: '2031-01-01', end: '2031-12-31' });
+      throws(() => R.saveMaster(db, OWNER, 'terms', null, { ...base, end: '2030-01-01' }), /sau ngày bắt đầu/);
+      throws(() => R.saveMaster(db, OWNER, 'terms', null, { ...base, end: '2029-12-31' }), /sau ngày bắt đầu/);
+      R.saveMaster(db, OWNER, 'terms', null, { ...base, end: '2030-06-30' });
+      R.saveMaster(db, OWNER, 'terms', null, { code: 'Y-31', name: 'Đợt cả năm', start: '2031-01-01', end: '2031-12-31' });
       eq(db.terms.length, 4, 'Số đợt');
     }],
     ['AUDIT', 'Nhật ký thao tác ghi ai đã đổi gì (giá trị trước/sau)', () => {
@@ -558,7 +634,7 @@ const Tests = (() => {
       eq(entry.detailCount, 100);
       eq(entry.details[99].fields.status.join(' → '), ' → Chờ đóng phí');
       eq(entry.branchId, c.branchId);
-      const admin = db.users[0], branch = { ...admin, branchId: c.branchId };
+      const branch = { ...S, branchId: c.branchId };
       eq(matchesAudit(entry, auditCriteria(branch, { query: `HVBATCH99 ${c.code}`, type: 'enroll' })), true);
       eq(matchesAudit(entry, auditCriteria(branch, { actor: 'ghidanh', type: 'payment' })), false);
       eq(matchesAudit(entry, auditCriteria({ ...branch, branchId: 'br2' }, {})), false);
@@ -585,7 +661,7 @@ const Tests = (() => {
       eq(new Set(small.audit.map((entry) => entry.id)).size, 1050);
       const cutoff = retentionCutoff(90, new Date(2026, 11, 22, 12));
       eq(new Date(cutoff).getHours(), 0);
-      eq(matchesAudit(upgraded, auditCriteria(S, { from: '2026-12-11', to: '2026-12-11' }, '')), false);
+      eq(matchesAudit(upgraded, auditCriteria(OWNER, { from: '2026-12-11', to: '2026-12-11' }, '')), false);
     }],
     ['AUDIT-FILTERS', 'Duyệt hủy, hoàn tiền, số phiếu, mã đơn và quyền có thể được tra cứu theo nghiệp vụ', () => {
       const db = fresh(), c = mkClass(db);
@@ -593,21 +669,21 @@ const Tests = (() => {
       let before = structuredClone(db);
       const receipt = R.addPayment(db, ACC, e.id, { amount: 100000, method: 'Tiền mặt' });
       const payment = recordAudit(db, before, ACC, 'Đã lập phiếu thu');
-      eq(matchesAudit(payment, auditCriteria(S, { type: 'payment', query: receipt.no })), true);
+      eq(matchesAudit(payment, auditCriteria(OWNER, { type: 'payment', query: receipt.no })), true);
       before = structuredClone(db);
       const request = R.createRequest(db, ENR, 'cancel', { enrollmentId: e.id }, 'Không tham gia');
       const submitted = recordAudit(db, before, ENR, 'Gửi yêu cầu');
-      eq(matchesAudit(submitted, auditCriteria(S, { type: 'cancel', query: request.id })), true);
+      eq(matchesAudit(submitted, auditCriteria(OWNER, { type: 'cancel', query: request.id })), true);
       before = structuredClone(db);
-      R.approve(db, S, request.id);
+      approve(db, request.id);
       const cancelled = recordAudit(db, before, S, 'Duyệt yêu cầu');
-      eq(matchesAudit(cancelled, auditCriteria(S, { type: 'refund', query: request.id })), true);
+      eq(matchesAudit(cancelled, auditCriteria(OWNER, { type: 'refund', query: request.id })), true);
       eq(cancelled.details.find((detail) => detail.id === e.id).fields.status.join(' → '), 'Chờ đóng phí → Đã hủy');
       before = structuredClone(db);
       const staff = db.users.find((user) => user.role === 'enroll');
-      R.saveUser(db, S, staff.id, { ...staff, role: 'accountant', password: 'sensitive-new-password' });
+      R.saveUser(db, OWNER, staff.id, { ...staff, role: 'accountant', password: 'sensitive-new-password' });
       const access = recordAudit(db, before, S, 'Sửa tài khoản');
-      eq(matchesAudit(access, auditCriteria(S, { type: 'access' })), true);
+      eq(matchesAudit(access, auditCriteria(OWNER, { type: 'access' })), true);
       eq(JSON.stringify(access).includes('sensitive-new-password'), false);
     }],
     ['PWD', 'Tự đổi mật khẩu: phải đúng mật khẩu cũ, mới ≥ 6 ký tự và khác mật khẩu cũ', () => {
@@ -682,18 +758,18 @@ const Tests = (() => {
       const plan = R.studentImportPlan(db, rows); eq(plan.map((p) => p.state).join(), 'ok,ok,error,error,error,error', 'Trạng thái từng dòng');
       eq(plan[0].raw.dob, '2010-05-17', 'Đổi dd/mm/yyyy'); eq(plan[0].raw.phone, '0912345670', 'Thêm số 0 đầu'); eq(plan[0].raw.level, 'A2', 'Trình độ in hoa'); eq(plan[1].raw.dob, '2010-05-17', 'Ngày kiểu số của Excel'); eq(plan[1].raw.level, 'A1', 'Mặc định A1');
       eq(plan[2].line, 4, 'Số dòng đúng với Excel'); eq(db.students.length, n0, 'Xem trước không ghi dữ liệu');
-      eq(R.importStudents(db, S, rows), 'Đã nhập 2 học viên, bỏ qua 4 dòng lỗi'); eq(db.students.length, n0 + 2, 'Đã thêm 2'); eq(new Set(db.students.map((x) => x.code)).size, db.students.length, 'Mã không trùng');
+      eq(R.importStudents(db, ENR, rows), 'Đã nhập 2 học viên, bỏ qua 4 dòng lỗi'); eq(db.students.length, n0 + 2, 'Đã thêm 2'); eq(new Set(db.students.map((x) => x.code)).size, db.students.length, 'Mã không trùng');
     }],
     ['IMP', 'Nhập học viên: trùng số điện thoại chỉ cảnh báo; thiếu cột/không đúng quyền/rỗng bị từ chối', () => {
       const db = fresh(), ph = db.students[0].phone;
       const plan = R.studentImportPlan(db, [['Họ tên', 'Ngày sinh', 'Điện thoại'], ['Em Của An', '2012-01-01', ph], ['Em Hai', '2013-01-01', ph]]); eq(plan[0].state, 'warn', 'Trùng điện thoại'); eq(plan[1].state, 'warn', 'Trùng trong tệp');
       throws(() => R.studentImportPlan(db, [['Tên lạ', 'SDT'], ['x', '1']]), /Họ tên/); throws(() => R.studentImportPlan(db, [['Họ tên']]), /không có dòng/);
-      throws(() => R.importStudents(db, TCH, [['Họ tên', 'Điện thoại'], ['A B', '0912345679']]), /quyền/); throws(() => R.importStudents(db, S, [['Họ tên', 'Điện thoại'], ['', '']]), /không có dòng/);
-      throws(() => R.importStudents(db, S, [['Họ tên', 'Điện thoại'], ['', '0912345679']]), /Không có dòng nào hợp lệ/);
+      throws(() => R.importStudents(db, TCH, [['Họ tên', 'Điện thoại'], ['A B', '0912345679']]), /quyền/); throws(() => R.importStudents(db, ENR, [['Họ tên', 'Điện thoại'], ['', '']]), /không có dòng/);
+      throws(() => R.importStudents(db, ENR, [['Họ tên', 'Điện thoại'], ['', '0912345679']]), /Không có dòng nào hợp lệ/);
     }],
     ['TODO', 'Việc cần làm: buổi chưa điểm danh, ca chờ xác nhận – giáo viên chỉ thấy việc của mình; quản lý thấy ca chờ xác nhận', () => {
       const { db, c } = active(), l = past(db, c, 3), get = (u, k) => R.todo(db, u).find((x) => x.key === k);
-      eq(get(TCH, 'att').count, 3, 'GV: 3 buổi chưa điểm danh'); eq(get({ ...TCH, teacherId: 'gv2' }, 'att'), undefined, 'GV khác không có việc này'); eq(get(S, 'att').count, 3, 'QL thấy cả'); eq(get(ACC, 'att'), undefined, 'Kế toán không có');
+      eq(get(TCH, 'att').count, 3, 'GV: 3 buổi chưa điểm danh'); eq(get({ ...TCH, teacherId: 'gv2' }, 'att'), undefined, 'GV khác không có việc này'); eq(get(S, 'att'), undefined, 'Quản lý xác nhận ca đã điểm danh'); eq(get(ACC, 'att'), undefined, 'Kế toán không có');
       eq(get(TCH, 'att').tone, 'rose', 'Buổi đã qua là mức đỏ');
       R.markAttendance(db, TCH, l[0].id, R.attendees(db, l[0].id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
       eq(get(TCH, 'att').count, 2, 'Giảm sau khi điểm danh'); eq(get(S, 'conf').count, 1, 'QL: 1 ca chờ xác nhận'); eq(get(TCH, 'conf'), undefined, 'GV không thấy mục xác nhận');
@@ -722,7 +798,7 @@ const Tests = (() => {
       eq(typeof R.saveRemark(db, TCH, e.id, '  Chăm chỉ, cần luyện nghe thêm  '), 'string', 'Lưu được'); eq(e.remark.text, 'Chăm chỉ, cần luyện nghe thêm', 'Cắt khoảng trắng'); eq(e.remark.by, TCH.name, 'Ghi người nhận xét');
       throws(() => R.saveRemark(db, gv2, e.id, 'x'), /lớp mình phụ trách/); throws(() => R.saveRemark(db, ACC, e.id, 'x'), /quyền/); throws(() => R.saveRemark(db, ENR, e.id, 'x'), /quyền/);
       throws(() => R.saveRemark(db, TCH, e.id, 'a'.repeat(601)), /tối đa 600/); eq(R.by(db, 'enrollments', e.id).remark.text, 'Chăm chỉ, cần luyện nghe thêm', 'Lỗi thì giữ nguyên');
-      R.saveRemark(db, S, e.id, ''); eq(R.by(db, 'enrollments', e.id).remark, undefined, 'Xóa nhận xét');
+      R.saveRemark(db, TCH, e.id, ''); eq(R.by(db, 'enrollments', e.id).remark, undefined, 'Xóa nhận xét');
       R.by(db, 'enrollments', e.id).status = 'Đã hủy'; throws(() => R.saveRemark(db, TCH, e.id, 'x'), /đang theo học/);
     }],
     ['REM', 'Phiếu kết quả: đúng số liệu chuyên cần/BTVN/nhận xét; giáo viên lớp khác không in được', () => {
@@ -764,7 +840,7 @@ const Tests = (() => {
       R.setPlan(db, ACC, e.id, [{ due: U.addDays(U.today(), 5), amount: R.by(db, 'enrollments', e.id).fee }]); eq(R.by(db, 'enrollments', e.id).plan.length, 1, 'Có kế hoạch');
       R.setDiscount(db, S, e.id, { kind: 'pct', value: 20, reason: 'Đổi mức' }); eq(R.by(db, 'enrollments', e.id).plan, undefined, 'Đổi học phí thì xóa kế hoạch cũ');
       R.addPayment(db, ACC, e.id, { amount: R.by(db, 'enrollments', e.id).fee, method: 'Tiền mặt' });
-      R.approve(db, S, R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'nâng cấp').id);
+      approve(db, R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'nâng cấp').id);
       const n = db.enrollments.find((x) => x.transferredFrom === e.id); eq(n.fee, Math.round(6200000 * 0.8), 'Học phí lớp mới vẫn giảm 20%'); eq(n.listFee, 6200000, 'Giá niêm yết lớp mới'); eq(n.discount.amount, 6200000 - n.fee, 'Số tiền giảm tính lại');
       eq(R.due(db, n), n.fee - Math.round(4900000 * 0.8), 'Còn phải đóng = chênh lệch sau giảm');
     }],
@@ -776,7 +852,7 @@ const Tests = (() => {
       throws(() => R.setPlan(db, ACC, e.id, [{ due: d(9), amount: fee / 2 }, { due: d(5), amount: fee / 2 }]), /sau hoặc cùng ngày/);
       throws(() => R.setPlan(db, ACC, e.id, Array.from({ length: 13 }, (_, i) => ({ due: d(i), amount: 1 }))), /Tối đa 12/); throws(() => R.setPlan(db, ACC, e.id, []), /chưa có kế hoạch/);
       R.setPlan(db, ACC, e.id, [{ due: d(5), amount: fee / 2 }, { due: d(30), amount: fee / 2 }]); eq(R.planStatus(db, R.by(db, 'enrollments', e.id)).length, 2, 'Lập được 2 đợt');
-      R.setPlan(db, S, e.id, []); eq(R.by(db, 'enrollments', e.id).plan, undefined, 'Xóa kế hoạch');
+      R.setPlan(db, ACC, e.id, []); eq(R.by(db, 'enrollments', e.id).plan, undefined, 'Xóa kế hoạch');
     }],
     ['INST', 'Chia đợt: trạng thái từng đợt theo tổng tiền đã đóng; quá hạn/sắp đến hạn vào việc cần làm và biến mất khi đóng đủ', () => {
       const db = fresh(), c = mkClass(db); fill(db, c, 1, false); const e = db.enrollments[0], d = (n) => U.addDays(U.today(), n), fee = e.fee, third = Math.round(fee / 3);
@@ -834,7 +910,7 @@ const Tests = (() => {
       const { db } = active(); R.migrate(db);
       const revenue = db.payments.filter((p) => p.type === 'Thu' && !p.voided).reduce((t, p) => t + p.amount, 0);
       R.addExpense(db, ACC, { date: U.today(), category: 'Thuê mặt bằng', amount: 20000000, branchId: 'br1', note: 'Tiền nhà' });
-      R.addExpense(db, S, { date: U.today(), category: 'Marketing, quảng cáo', amount: 5000000 });
+      R.addExpense(db, ACC, { date: U.today(), category: 'Marketing, quảng cáo', amount: 5000000 });
       throws(() => R.addExpense(db, ENR, { date: U.today(), category: 'Khác', amount: 1, note: 'x' }), /quyền/);
       throws(() => R.addExpense(db, ACC, { date: U.addDays(U.today(), 1), category: 'Khác', amount: 1, note: 'x' }), /tương lai/);
       throws(() => R.addExpense(db, ACC, { date: U.today(), category: 'Khác', amount: 100 }), /nội dung/);
@@ -845,20 +921,23 @@ const Tests = (() => {
       throws(() => R.deleteExpense(db, ACC, db.expenses[0].id, ''), /lý do/);
       R.deleteExpense(db, ACC, db.expenses[0].id, 'Ghi trùng'); eq(R.pnl(db, {}).spent, 5000000, 'Khoản chi đã hủy không tính');
     }],
-    ['OPS', 'Chủ trung tâm chỉ xem: không có quyền ghi nào, nhưng xem được các trang', () => {
-      const db = fresh(), O = { id: 'o', name: 'Chủ', role: 'owner' };
-      ['master', 'klass', 'approve', 'student', 'enroll', 'request', 'lead', 'discount', 'pay', 'attend', 'finance', 'remind'].forEach((a) => eq(R.can(O, a), false, 'Không có quyền ' + a));
-      eq(R.canView(O, 'finance'), true, 'Xem được thu chi'); eq(R.readOnly(O), true, 'Là tài khoản chỉ xem'); eq(R.readOnly(S), false, 'Quản lý không phải chỉ xem');
-      throws(() => R.addExpense(db, O, { date: U.today(), category: 'Thuê mặt bằng', amount: 1 }), /quyền/);
-      throws(() => R.saveMaster(db, O, 'branches', null, { code: 'XX', name: 'X', address: 'X', phone: '0912345678' }), /quyền/);
-      R.saveUser(db, S, null, { name: 'Chủ TT', username: 'chutt', role: 'owner', password: '123456' }); eq(db.users.some((u) => u.role === 'owner'), true, 'Tạo được tài khoản chủ trung tâm');
+    ['OPS', 'Chủ trung tâm quản trị và xem báo cáo, các vai trò phụ trách thao tác nghiệp vụ', () => {
+      const db = fresh(), owner = db.users.find(isOwner);
+      ['klass', 'approve', 'student', 'enroll', 'request', 'lead', 'discount', 'pay', 'attend', 'grade', 'finance', 'remind'].forEach((a) => eq(R.can(owner, a), false, a));
+      eq(R.canView(owner, 'finance'), true, 'Xem được thu chi');
+      eq(canPage(owner, 'reports'), true);
+      eq(canPage(owner, 'attendance'), false);
+      throws(() => R.addExpense(db, owner, { date: U.today(), category: 'Thuê mặt bằng', amount: 1 }), /quyền/);
+      R.saveMaster(db, owner, 'branches', null, { code: 'XX', name: 'X', address: 'X', phone: '0912345678' });
+      R.saveUser(db, owner, null, { name: 'Chủ TT', username: 'chutt', role: 'owner', password: '123456' });
+      eq(db.users.filter(isOwner).length, 2);
     }],
     ['OPS', 'Điểm thi đầu vào / cuối kỳ: kiểm tra giá trị, quyền theo lớp, tính tiến bộ', () => {
       const { db, c } = active(), id = R.live(db, c.id)[0].id, E = () => R.by(db, 'enrollments', id), e = { id }; // lỗi → CSDL được khôi phục thành đối tượng mới, nên luôn đọc lại
-      R.saveExamScores(db, S, e.id, { entry: '5,5', final: '6.5' }); eq(E().entryScore, 5.5, 'Dấu phẩy thập phân'); eq(R.examGain(E()), 1, 'Tiến bộ');
-      throws(() => R.saveExamScores(db, S, e.id, { entry: 'abc', final: '' }), /không hợp lệ/); eq(E().entryScore, 5.5, 'Lỗi thì giữ nguyên');
-      throws(() => R.saveExamScores(db, S, e.id, { entry: '101', final: '' }), /không hợp lệ/);
-      R.saveExamScores(db, S, e.id, { entry: '', final: '7' }); eq(E().entryScore, null, 'Xóa được điểm'); eq(R.examGain(E()), null, 'Thiếu điểm thì chưa tính tiến bộ');
+      R.saveExamScores(db, TCH, e.id, { entry: '5,5', final: '6.5' }); eq(E().entryScore, 5.5, 'Dấu phẩy thập phân'); eq(R.examGain(E()), 1, 'Tiến bộ');
+      throws(() => R.saveExamScores(db, TCH, e.id, { entry: 'abc', final: '' }), /không hợp lệ/); eq(E().entryScore, 5.5, 'Lỗi thì giữ nguyên');
+      throws(() => R.saveExamScores(db, TCH, e.id, { entry: '101', final: '' }), /không hợp lệ/);
+      R.saveExamScores(db, TCH, e.id, { entry: '', final: '7' }); eq(E().entryScore, null, 'Xóa được điểm'); eq(R.examGain(E()), null, 'Thiếu điểm thì chưa tính tiến bộ');
       throws(() => R.saveExamScores(db, { ...TCH, teacherId: 'gv5' }, e.id, { entry: '5', final: '' }), /quyền/);
       throws(() => R.saveExamScores(db, ACC, e.id, { entry: '5', final: '' }), /quyền/);
     }],
@@ -871,7 +950,8 @@ const Tests = (() => {
       past(db, c, CFG.absentAlert); R.sessions(db, c.id).slice(0, CFG.absentAlert).forEach((x) => { x.held = true; db.attendance.push({ id: U.id('at'), sessionId: x.id, enrollmentId: e.id, studentId: e.studentId, status: 'Vắng' }); });
       eq(R.reminders(db).some((x) => x.type === 'absent' && x.e.id === e.id), true, 'Có nhắc vắng liên tiếp');
       throws(() => R.markReminded(db, TCH, fee.key, 'Zalo'), /quyền/);
-      R.markReminded(db, ENR, fee.key, 'Zalo'); const again = R.reminders(db).find((x) => x.key === fee.key);
+      throws(() => R.markReminded(db, ENR, fee.key, 'Zalo'), /quyền/);
+      R.markReminded(db, ACC, fee.key, 'Zalo'); const again = R.reminders(db).find((x) => x.key === fee.key);
       eq(again.done.channel, 'Zalo', 'Đã đánh dấu'); eq(R.reminders(db).at(-1).key === fee.key || R.reminders(db).filter((x) => !x.done).every((x) => x.key !== fee.key), true, 'Tin đã nhắc xếp sau');
     }],
     ['WEB', 'Dữ liệu website chỉ có thông tin công khai; ẩn số 0; nhập khách từ Google Sheets không trùng', () => {
@@ -917,14 +997,14 @@ const Tests = (() => {
       eq(R.scoreSheet(db, S, c.id).rows.find((r) => r.e.id === e0.id).rate, 60, 'Trước học bù: 3/5 = 60%');
       const target = R.sessions(db, b.id).find((s) => s.date >= U.today());
       const rq = R.createRequest(db, ENR, 'makeup', { enrollmentId: e0.id, missedSessionId: l[2].id, targetSessionId: target.id }, 'bận');
-      R.approve(db, S, rq.id);
+      approve(db, rq.id);
       target.date = U.today();
       R.markAttendance(db, { ...TCH, teacherId: 'gv3' }, target.id, R.attendees(db, target.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
       eq(R.scoreSheet(db, S, c.id).rows.find((r) => r.e.id === e0.id).rate, 80, 'Sau học bù: 4/5 = 80%');
       // Không được xin học bù cho buổi học bù bị vắng
       const target2 = R.sessions(db, b.id).find((s) => s.id !== target.id && s.date >= U.today());
       const rq2 = R.createRequest(db, ENR, 'makeup', { enrollmentId: e0.id, missedSessionId: l[3].id, targetSessionId: target2.id }, 'bận 2');
-      R.approve(db, S, rq2.id);
+      approve(db, rq2.id);
       target2.date = U.today();
       R.markAttendance(db, { ...TCH, teacherId: 'gv3' }, target2.id, R.attendees(db, target2.id).map(({ e }) => ({ enrollmentId: e.id, status: e.id === e0.id ? 'Vắng' : 'Có mặt' })));
       eq(R.makeupMissed(db, e0.id).some((s) => s.id === target2.id), false, 'Buổi học bù bị vắng không hiện trong danh sách xin bù');
@@ -945,16 +1025,16 @@ const Tests = (() => {
       R.setDiscount(db, S, e2.id, { kind: 'pct', value: 20, reason: 'Học bổng' });
       R.addPayment(db, ACC, e2.id, { amount: e2.fee, method: 'Tiền mặt' });
       const rvReq = R.createRequest(db, ENR, 'reserve', { enrollmentId: e2.id }, 'bảo lưu');
-      R.approve(db, S, rvReq.id);
+      approve(db, rvReq.id);
       const rv = db.reservations.find((x) => x.enrollmentId === e2.id);
       const resumed = R.resume(db, ENR, rv.id, b.id);
       eq(resumed.fee, e2.fee, 'Học lại giữ nguyên tỷ lệ giảm giá'); eq(R.due(db, resumed), 0, 'Không phải đóng thêm');
       // Sinh mã tự động không trùng sau khi xóa
       const db2 = fresh();
-      R.saveMaster(db2, S, 'students', null, { name: 'Một', dob: '2005-01-01', phone: '0900000001', level: 'A1', status: 'Hoạt động' });
-      R.saveMaster(db2, S, 'students', null, { name: 'Hai', dob: '2005-01-01', phone: '0900000002', level: 'A1', status: 'Hoạt động' });
-      R.deleteMaster(db2, S, 'students', db2.students[0].id);
-      R.saveMaster(db2, S, 'students', null, { name: 'Ba', dob: '2005-01-01', phone: '0900000003', level: 'A1', status: 'Hoạt động' });
+      R.saveMaster(db2, ENR, 'students', null, { name: 'Một', dob: '2005-01-01', phone: '0900000001', level: 'A1', status: 'Hoạt động' });
+      R.saveMaster(db2, ENR, 'students', null, { name: 'Hai', dob: '2005-01-01', phone: '0900000002', level: 'A1', status: 'Hoạt động' });
+      R.deleteMaster(db2, ENR, 'students', db2.students[0].id);
+      R.saveMaster(db2, ENR, 'students', null, { name: 'Ba', dob: '2005-01-01', phone: '0900000003', level: 'A1', status: 'Hoạt động' });
       eq(new Set(db2.students.map((x) => x.code)).size, db2.students.length, 'Mã tự sinh không bị trùng sau khi xóa');
       // Đổi 1 buổi học cập nhật cả startDate & đánh lại thứ tự buổi
       const db3 = fresh(), c3 = mkClass(db3, { s: { startDate: db3.terms[1].start } });
@@ -1029,14 +1109,14 @@ const Tests = (() => {
     }],
     ['FLOW', 'Chặn trùng trợ giảng và giờ rảnh, xác nhận trợ giảng, tính thù lao theo ca và giờ', () => {
       const db = fresh();
-      R.saveMaster(db, S, 'assistants', null, { name: 'Trợ giảng Một', phone: '0901234567', status: 'Đang dạy' });
+      R.saveMaster(db, OWNER, 'assistants', null, { name: 'Trợ giảng Một', phone: '0901234567', status: 'Đang dạy' });
       const id = db.assistants[0].id;
-      R.saveStaffTerms(db, S, 'assistants', id, { availability: [2, 4].map((day) => ({ day, start: '17:30', end: '20:00' })), unit: 'hour', rate: 80000 });
-      R.saveStaffTerms(db, S, 'teachers', 'gv1', { availability: [], unit: 'session', rate: 300000 });
+      R.saveStaffTerms(db, OWNER, 'assistants', id, { availability: [2, 4].map((day) => ({ day, start: '17:30', end: '20:00' })), unit: 'hour', rate: 80000 });
+      R.saveStaffTerms(db, OWNER, 'teachers', 'gv1', { availability: [], unit: 'session', rate: 300000 });
       const a = mkClass(db, { s: { assistantId: id } });
-      const b = R.createClass(db, S, { courseId: 'co3', branchId: 'br2', termId: db.terms[1].id });
-      throws(() => R.setSchedule(db, S, b.id, sched(db, { assistantId: id, roomId: 'br2r1', teacherId: 'gv3' })), /trợ giảng.*đã phụ trách/);
-      throws(() => R.setSchedule(db, S, b.id, sched(db, { assistantId: id, weekdays: [1], roomId: 'br2r1', teacherId: 'gv3' })), /không rảnh/);
+      const b = R.createClass(db, S2, { courseId: 'co3', branchId: 'br2', termId: db.terms[1].id });
+      throws(() => R.setSchedule(db, S2, b.id, sched(db, { assistantId: id, roomId: 'br2r1', teacherId: 'gv3' })), /trợ giảng.*đã phụ trách/);
+      throws(() => R.setSchedule(db, S2, b.id, sched(db, { assistantId: id, weekdays: [1], roomId: 'br2r1', teacherId: 'gv3' })), /không rảnh/);
       fill(db, a, CFG.minStudents); R.confirmOpen(db, S, a.id);
       const [s] = past(db, a, 1), month = s.date.slice(0, 7);
       R.markAttendance(db, TCH, s.id, R.attendees(db, s.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
@@ -1044,7 +1124,7 @@ const Tests = (() => {
       eq(R.payroll(db, ACC, month).rows.length, 0, 'Ca chờ duyệt chưa có thù lao');
       R.setAssistantAttendance(db, S, s.id, true); R.confirmSessions(db, S, [s.id], 'Đã xác nhận');
       eq(R.payroll(db, ACC, month).rows.find((r) => r.id === id).amount, 120000, '90 phút nhân đơn giá giờ');
-      R.saveStaffTerms(db, S, 'teachers', 'gv1', { availability: [], unit: 'session', rate: 400000 });
+      R.saveStaffTerms(db, OWNER, 'teachers', 'gv1', { availability: [], unit: 'session', rate: 400000 });
       R.confirmSessions(db, S, [s.id], 'Đã xác nhận');
       eq(R.payroll(db, ACC, month).rows.find((r) => r.id === 'gv1').amount, 300000, 'Giữ đơn giá đã chốt');
       R.setAssistantAttendance(db, S, s.id, false); R.confirmSessions(db, S, [s.id], 'Đã xác nhận');
@@ -1064,16 +1144,17 @@ const Tests = (() => {
       eq(report.completed, CFG.minStudents, 'Tính theo học viên hoàn thành trong kỳ');
       eq(report.renewed, 1, 'Đã xác nhận học tiếp ngay trong ngày kết thúc');
     }],
-    ['BRANCH', 'Bốn cơ sở có thể có bốn quản lý riêng và giữ quản lý toàn hệ thống', () => {
+    ['BRANCH', 'Bốn cơ sở có thể có bốn quản lý riêng do chủ trung tâm quản trị', () => {
       const db = fresh(), central = db.users[0];
       for (const b of db.branches) R.saveUser(db, central, null, { name: 'Quản lý ' + b.code, username: 'ql.' + b.code.toLowerCase(), password: 'demo-test', role: 'manager', branchId: b.id });
       eq(db.users.filter((u) => branchOfManager(u)).length, 4);
       const user = db.users.find((u) => u.branchId === 'br1');
       eq(canPage(user, 'classes'), true); eq(canPage(user, 'staff'), false); eq(canPage(user, 'master'), false);
-      eq(isSystemManager(central), true); eq(canPage(central, 'staff'), true);
+      eq(isOwner(central), true); eq(canPage(central, 'staff'), true);
       throws(() => R.saveUser(db, central, null, { name: 'Quản lý trùng', username: 'ql.trung', password: 'demo-test', role: 'manager', branchId: 'br1' }), /đã có/);
       throws(() => R.saveUser(db, user, null, { name: 'Không được', username: 'ql.khac', password: 'demo-test', role: 'manager' }), /quyền/);
-      throws(() => R.saveUser(db, central, central.id, { ...central, role: 'owner' }), /hạ quyền/);
+      throws(() => R.saveUser(db, central, central.id, { ...central, role: 'enroll' }), /hạ quyền/);
+      throws(() => R.saveUser(db, central, null, { name: 'Quản lý', username: 'quanly', password: 'demo-test', role: 'manager' }), /Chọn cơ sở/);
     }],
     ['BRANCH', 'Thiết lập bốn tên quản lý giữ tài khoản hiện có và chạy lại không tạo trùng', () => {
       const db = fresh(), central = db.users[0];
@@ -1112,14 +1193,77 @@ const Tests = (() => {
       eq(R.prepareDefaultBranchManagers(db), false);
       eq(db.users.some((u) => u.username === 'quanlycoso1'), false, 'Không tạo lại tài khoản đã xóa');
     }],
+    ['ROLE-DUTIES', 'Quản lý duyệt, ghi danh đăng ký, kế toán thu phí và giáo viên nhập điểm theo phạm vi', () => {
+      const { db, c } = active();
+      const other = mkClass(db, { branch: 'br2', course: 'co3', s: { roomId: 'br2r1', teacherId: 'gv3' } });
+      const manager = staffAt(db, 'manager', 'br1');
+      const enroll = staffAt(db, 'enroll', 'br1'), cashier = staffAt(db, 'accountant', 'br1');
+      eq(branchOfUser(enroll), 'br1');
+      eq(branchOfManager(cashier), '');
+      for (const page of ['leads', 'payments', 'finance', 'remind']) eq(canPage(manager, page), false, `Menu quản lý cơ sở: ${page}`);
+      for (const capability of ['lead', 'student', 'enroll', 'request', 'pay', 'finance', 'grade']) eq(R.can(manager, capability), false, `Quyền quản lý cơ sở: ${capability}`);
+      eq(R.can(manager, 'approve'), true);
+      eq(R.can(manager, 'discount'), true);
+      eq(R.can(OWNER, 'pay'), false, 'Chủ trung tâm không trực tiếp thu học phí');
+
+      throws(() => R.enroll(db, enroll, 'hv1', other.id), /ngoài phạm vi/);
+      const outOfScope = R.enroll(db, ENR, 'hv2', other.id);
+      throws(() => R.addPayment(db, cashier, outOfScope.id, { amount: 100000, method: 'Tiền mặt' }), /ngoài phạm vi/);
+      eq(branchView(db, cashier).enrollments.some((row) => row.id === outOfScope.id), false);
+      const local = R.enroll(db, enroll, 'hv1', c.id);
+      throws(() => R.addPayment(db, enroll, local.id, { amount: 100000, method: 'Tiền mặt' }), /quyền/);
+      R.addPayment(db, cashier, local.id, { amount: local.fee, method: 'Tiền mặt' });
+      eq(R.paid(db, local.id), local.fee);
+      eq(R.canRemind(cashier, 'absent'), false);
+      eq(R.canRemind(enroll, 'start'), true);
+
+      const [session] = past(db, c, 1), student = R.confirmed(db, c.id)[0];
+      const mark = { enrollmentId: student.id, status: 'Có mặt', hw: 8 };
+      throws(() => R.markAttendance(db, manager, session.id, [mark]), /sửa điểm danh đã lưu/);
+      R.markAttendance(db, TCH, session.id, [mark]);
+      throws(() => R.markAttendance(db, manager, session.id, [{ ...mark, hw: 10 }]), /quyền nhập điểm/);
+      throws(() => R.saveExamScores(db, manager, student.id, { final: 9 }), /quyền/);
+      const unmarked = R.confirmed(db, c.id)[1];
+      throws(() => R.markAttendance(db, manager, session.id, [{ enrollmentId: unmarked.id, status: 'Có mặt' }]), /chưa được giáo viên điểm danh/);
+      R.markAttendance(db, manager, session.id, [{ enrollmentId: student.id, status: 'Vắng' }]);
+      eq(db.attendance.find((row) => row.enrollmentId === student.id).hw, 8, 'Điều chỉnh điểm danh giữ điểm giáo viên đã nhập');
+      R.confirmSessions(db, manager, [session.id], 'Đã xác nhận');
+      eq(R.by(db, 'sessions', session.id).confirm.status, 'Đã xác nhận');
+    }],
+    ['OWNER-MIGRATION', 'Tài khoản quản lý toàn hệ thống cũ chuyển vai trò và giữ thông tin đăng nhập', () => {
+      const db = fresh();
+      const old = { id: 'u1', username: 'quanlydaotao', name: 'Tên quản lý cũ', role: 'manager', password: 'mat-khau-cu' };
+      db.users = db.users.filter((u) => !isOwner(u)).concat(old);
+      const branch = { ...S, id: 'ub', username: 'quanlycoso1', password: 'mat-khau-co-so' };
+      db.users.push(branch);
+      eq(validateBackup(db), db, 'Bản sao cũ được nhận ngay cả khi chưa có chủ trung tâm');
+      eq(R.migrateAccountRoles(db), true);
+      eq(R.migrateAccountRoles(db), false);
+      eq(old.username, 'quanlydaotao'); eq(old.password, 'mat-khau-cu'); eq(old.id, 'u1');
+      eq(old.role, 'owner'); eq(old.title, 'Chủ trung tâm'); eq(R.can(old, 'master'), true);
+      eq(branch.role, 'manager'); eq(branch.branchId, 'br1'); eq(R.can(branch, 'master'), false);
+      eq(R.isActiveAccount(db, old), true);
+    }],
+    ['REQUEST-SCOPE', 'Quản lý cơ sở duyệt đơn nội bộ, chủ trung tâm xử lý đơn liên cơ sở', () => {
+      const db = fresh(), c = mkClass(db);
+      const other = mkClass(db, { branch: 'br2', s: { roomId: 'br2r1', teacherId: 'gv3' } });
+      const local = R.enroll(db, ENR, 'hv1', c.id), moving = R.enroll(db, ENR, 'hv2', c.id);
+      const cancel = R.createRequest(db, ENR, 'cancel', { enrollmentId: local.id }, 'Hủy đăng ký');
+      const transfer = R.createRequest(db, ENR, 'transfer', { enrollmentId: moving.id, toClassId: other.id }, 'Chuyển cơ sở');
+      throws(() => R.approve(db, OWNER, cancel.id), /quyền duyệt/);
+      throws(() => R.approve(db, S, transfer.id), /quyền duyệt/);
+      eq(R.approve(db, S, cancel.id).status, 'Đã duyệt');
+      eq(R.approve(db, OWNER, transfer.id).status, 'Đã duyệt');
+    }],
     ['BRANCH', 'Quản lý chỉ thấy lớp, học viên, học phí, chi phí và nhật ký ở cơ sở mình', () => {
       const db = fresh(), a = mkClass(db), b = mkClass(db, { branch: 'br2', s: { roomId: 'br2r1', teacherId: 'gv3' } });
       fill(db, a, 1); fill(db, b, 1);
       const user = { ...S, id: 'q1', branchId: 'br1', password: 'demo-test' };
       db.users.push(user);
-      R.addExpense(db, S, { date: U.today(), branchId: 'br1', category: 'Lương giáo viên', amount: 100000 });
-      R.addExpense(db, S, { date: U.today(), branchId: 'br2', category: 'Lương giáo viên', amount: 200000 });
-      R.addExpense(db, S, { date: U.today(), branchId: '', category: 'Lương giáo viên', amount: 300000 });
+      const cashier = staffAt(db, 'accountant', 'br1'), enroll = staffAt(db, 'enroll', 'br1');
+      R.addExpense(db, ACC, { date: U.today(), branchId: 'br1', category: 'Lương giáo viên', amount: 100000 });
+      R.addExpense(db, ACC, { date: U.today(), branchId: 'br2', category: 'Lương giáo viên', amount: 200000 });
+      R.addExpense(db, ACC, { date: U.today(), branchId: '', category: 'Lương giáo viên', amount: 300000 });
       db.leads.push({ id: 'l1', branch: db.branches[0].name }, { id: 'l2', branchId: 'br2' });
       db.audit = [{ id: 'a1', branchId: 'br1' }, { id: 'a2', branchId: 'br2' }];
       const view = branchView(db, user), otherClass = R.by(db, 'classes', b.id);
@@ -1127,9 +1271,12 @@ const Tests = (() => {
       eq(view.users.length, 1); eq(view.students.length, 1); eq(view.payments.length, 1);
       eq(R.pnl(view).spent, 100000); eq(view.leads.map((x) => x.id).join(), 'l1'); eq(view.audit.map((x) => x.id).join(), 'a1');
       const before = JSON.stringify(db);
-      R.addExpense(view, user, { date: U.today(), category: 'Lương giáo viên', amount: 55000 });
-      R.saveMaster(view, user, 'students', null, { name: 'Học viên mới', dob: '2005-01-01', phone: '0900000012', level: 'A1', status: 'Hoạt động' });
-      const saved = mergeBranchView(db, view, user);
+      const financialView = branchView(db, cashier);
+      R.addExpense(financialView, cashier, { date: U.today(), category: 'Lương giáo viên', amount: 55000 });
+      const withExpense = mergeBranchView(db, financialView, cashier);
+      const enrollView = branchView(withExpense, enroll);
+      R.saveMaster(enrollView, enroll, 'students', null, { name: 'Học viên mới', dob: '2005-01-01', phone: '0900000012', level: 'A1', status: 'Hoạt động' });
+      const saved = mergeBranchView(withExpense, enrollView, enroll);
       eq(JSON.stringify(db), before, 'Chưa chạm dữ liệu gốc khi kiểm tra lưu');
       eq(JSON.stringify(R.by(saved, 'classes', b.id)), JSON.stringify(otherClass));
       eq(saved.students.at(-1).branchId, 'br1'); eq(saved.expenses.at(-1).branchId, 'br1');
@@ -1151,14 +1298,14 @@ const Tests = (() => {
       invalid.classes[0].branchId = 'br2';
       throws(() => mergeBranchView(saved, invalid, user), /ngoài phạm vi/);
     }],
-    ['BRANCH', 'Học viên học ở nhiều cơ sở chỉ hiện lịch sử tại cơ sở và số dư do quản lý toàn hệ thống xử lý', () => {
+    ['BRANCH', 'Học viên học ở nhiều cơ sở chỉ hiện lịch sử tại cơ sở và số dư do kế toán toàn trung tâm xử lý', () => {
       const db = fresh(), a = mkClass(db), b = mkClass(db, { branch: 'br2', course: 'co3', s: { roomId: 'br2r1', teacherId: 'gv3', start: '08:00', end: '09:30' } });
       fill(db, a, 1);
       const student = db.students.at(-1), user = { ...S, id: 'q1', branchId: 'br1', password: 'demo-test' };
       db.users.push(user);
       student.balance = 100000;
-      const e = R.enroll(db, S, student.id, b.id);
-      R.addPayment(db, S, e.id, { amount: e.fee, method: 'Tiền mặt' });
+      const e = R.enroll(db, ENR, student.id, b.id);
+      R.addPayment(db, ACC, e.id, { amount: e.fee, method: 'Tiền mặt' });
       const view = branchView(db, user), local = R.by(view, 'students', student.id);
       eq(view.enrollments.filter((x) => x.studentId === student.id).length, 1);
       eq(local.sharedAcrossBranches, true); eq(local.balance, 0);
@@ -1166,19 +1313,20 @@ const Tests = (() => {
       throws(() => mergeBranchView(db, view, user), /nhiều cơ sở/);
       eq(R.by(db, 'students', student.id).balance, 100000);
     }],
-    ['AUDIT-FIX', 'Quản lý cơ sở giữ được nhân viên tư vấn, thấy nhật ký nhân viên cơ sở và hủy được lớp có học viên nhiều cơ sở', () => {
-      const db = fresh(), central = db.users[0], enroll = db.users.find((x) => x.role === 'enroll');
+    ['AUDIT-FIX', 'Tư vấn có người phụ trách, quản lý thấy nhật ký cơ sở và hủy được lớp có học viên nhiều cơ sở', () => {
+      const db = fresh(), enroll = staffAt(db, 'enroll', 'br1');
       const bm = { ...S, id: 'q1', name: 'QL CS1', branchId: 'br1', password: 'demo-test' };
       db.users.push(bm);
-      // 1. Khách tư vấn giao cho nhân viên ghi danh: QL cơ sở vẫn xem/sửa được mà không bị mất người phụ trách
+      // 1. Nhân viên ghi danh có thể cập nhật lịch hẹn và giữ người phụ trách.
       R.saveLead(db, enroll, null, { name: 'Khách CS1', phone: '0912345670', source: 'Facebook', branchId: 'br1', ownerId: enroll.id });
       const leadId = db.leads.at(-1).id;
       const view1 = branchView(db, bm);
       eq(view1.users.length, 1, 'Không lộ mật khẩu/tài khoản khác');
       eq(R.leadStaff(view1, 'br1').some((u) => u.id === enroll.id), true, 'Thấy nhân viên ghi danh');
-      R.saveLead(view1, bm, leadId, { name: 'Khách CS1 sửa', phone: '0912345670', source: 'Facebook', branchId: 'br1', ownerId: enroll.id });
-      R.saveLeadAppointment(view1, bm, leadId, null, { date: U.addDays(U.today(), 1), start: '10:00', end: '10:30', type: 'Tư vấn', ownerId: enroll.id });
-      const db1 = mergeBranchView(db, view1, bm);
+      const enrollmentView = branchView(db, enroll);
+      R.saveLead(enrollmentView, enroll, leadId, { name: 'Khách CS1 sửa', phone: '0912345670', source: 'Facebook', branchId: 'br1', ownerId: enroll.id });
+      R.saveLeadAppointment(enrollmentView, enroll, leadId, null, { date: U.addDays(U.today(), 1), start: '10:00', end: '10:30', type: 'Tư vấn', ownerId: enroll.id });
+      const db1 = mergeBranchView(db, enrollmentView, enroll);
       eq(R.by(db1, 'leads', leadId).ownerId, enroll.id, 'Giữ nguyên người phụ trách là nhân viên ghi danh');
       // 2. Nhật ký thao tác của kế toán/ghi danh thuộc cơ sở br1 tự gắn branchId để QL cơ sở thấy
       const cls = mkClass(db1), cls2 = mkClass(db1, { branch: 'br2', course: 'co3', s: { roomId: 'br2r1', teacherId: 'gv3', start: '08:00', end: '09:30' } });
@@ -1191,8 +1339,8 @@ const Tests = (() => {
       eq(branchView(db1, bm).audit.some((x) => x.id === au.id), true, 'QL cơ sở thấy nhật ký thu phí của kế toán');
       // 3. Học viên học ở 2 cơ sở: QL cơ sở vẫn hủy được lớp của mình và hoàn số dư đúng (cộng dồn trên số dư thật)
       st.balance = 100000;
-      const e2 = R.enroll(db1, S, st.id, cls2.id);
-      R.addPayment(db1, S, e2.id, { amount: e2.fee, method: 'Tiền mặt' });
+      const e2 = R.enroll(db1, ENR, st.id, cls2.id);
+      R.addPayment(db1, ACC, e2.id, { amount: e2.fee, method: 'Tiền mặt' });
       const view2 = branchView(db1, bm);
       R.cancelClass(view2, bm, cls.id);
       const db2 = mergeBranchView(db1, view2, bm);
@@ -1209,27 +1357,28 @@ const Tests = (() => {
       // 1. Hoàn tiền gắn chi nhánh nhất quán giữa lọc br1 và branchView
       const st = R.by(db, 'students', R.live(db, c.id)[0].studentId);
       R._balance(db, st.id, 500000, 'Thử', '', S.name, '', 'br1');
-      R.refundBalance(db, bm, st.id, { amount: 200000, method: 'Tiền mặt' });
+      const cashier = staffAt(db, 'accountant', 'br1');
+      R.refundBalance(db, cashier, st.id, { amount: 200000, method: 'Tiền mặt' });
       eq(R.pnl(db, { branchId: 'br1' }).refunded, 200000, 'Lọc chi nhánh br1 vẫn tính hoàn tiền của br1');
       eq(R.pnl(branchView(db, bm)).refunded, 200000, 'branchView khớp kết quả với lọc br1');
       eq(R.pnl(db, { branchId: 'br2' }).refunded, 0, 'Chi nhánh khác không bị tính nhầm');
       // 2. Chủ trung tâm xem được Bảng thù lao + từ chối ca mở khóa đơn giá
-      R.saveStaffTerms(db, S, 'teachers', 'gv1', { availability: [], unit: 'session', rate: 300000 });
+      R.saveStaffTerms(db, OWNER, 'teachers', 'gv1', { availability: [], unit: 'session', rate: 300000 });
       const [s1] = past(db, c, 1), m = s1.date.slice(0, 7);
       R.markAttendance(db, TCH, s1.id, R.attendees(db, s1.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
       R.confirmSessions(db, S, [s1.id], 'Đã xác nhận');
       eq(R.payroll(db, O, m).rows.find((r) => r.id === 'gv1').amount, 300000, 'Chủ trung tâm xem được bảng thù lao');
-      R.saveStaffTerms(db, S, 'teachers', 'gv1', { availability: [], unit: 'session', rate: 450000 });
+      R.saveStaffTerms(db, OWNER, 'teachers', 'gv1', { availability: [], unit: 'session', rate: 450000 });
       R.confirmSessions(db, S, [s1.id], 'Từ chối', 'Chốt nhầm đơn giá cũ');
       R.confirmSessions(db, S, [s1.id], 'Đã xác nhận');
       eq(R.payroll(db, O, m).rows.find((r) => r.id === 'gv1').amount, 450000, 'Từ chối rồi xác nhận lại dùng đơn giá mới');
-      // 3. Kế toán không được tự hủy phiếu thu của đăng ký đã Hoàn thành (chỉ Quản lý)
+      // 3. Chủ trung tâm xử lý hủy phiếu thu đã hoàn thành theo ngoại lệ.
       const doneE = R.live(db, c.id)[0];
       const pay = db.payments.find((p) => p.enrollmentId === doneE.id);
       R.finishClass(db, S, c.id, 'Kết thúc sớm');
-      throws(() => R.voidPayment(db, ACC, pay.id, 'Nhầm'), /Quản lý/);
-      R.voidPayment(db, S, pay.id, 'Quản lý duyệt hủy');
-      eq(R.by(db, 'payments', pay.id).voided, true, 'Quản lý vẫn hủy được phiếu thu của đăng ký Hoàn thành');
+      throws(() => R.voidPayment(db, ACC, pay.id, 'Nhầm'), /Chủ trung tâm/);
+      R.voidPayment(db, OWNER, pay.id, 'Duyệt hủy ngoại lệ');
+      eq(R.by(db, 'payments', pay.id).voided, true);
     }],
     ['AUDIT-FIX', 'Bảo lưu theo buổi học viên tham gia; ẩn buổi Nháp/Kết thúc; chuỗi vắng gồm nghỉ có phép & trừ học bù; convertLead kế thừa cơ sở & importLeads kiểm tra đầu vào', () => {
       const { db, c } = active(), b = mkClass(db, { s: { roomId: 'br1r2', teacherId: 'gv3' } });
@@ -1243,7 +1392,7 @@ const Tests = (() => {
       withDate(ss[2].date, () => R.addPayment(db, ACC, eLate.id, { amount: eLate.fee, method: 'Tiền mặt' }));
       ss.slice(2, 13).forEach((s) => R.markAttendance(db, TCH, s.id, R.attendees(db, s.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' }))));
       const rqRv = R.createRequest(db, ENR, 'reserve', { enrollmentId: eLate.id }, 'bận công tác');
-      R.approve(db, S, rqRv.id);
+      approve(db, rqRv.id);
       eq(R.by(db, 'enrollments', eLate.id).status, 'Bảo lưu', 'HV vào muộn học 11/24 buổi vẫn bảo lưu được');
       // 2. absentStreak tính cả Nghỉ có phép và ngắt chuỗi khi buổi vắng đã học bù xong
       const e0 = R.confirmed(db, c.id)[0];
@@ -1255,7 +1404,7 @@ const Tests = (() => {
       eq(R.absentStreak(db, e0), 3, 'Vắng + Nghỉ có phép + Vắng vẫn tính chuỗi 3 buổi');
       const tg = R.sessions(db, b.id).find((s) => s.date >= U.today());
       const mk = R.createRequest(db, ENR, 'makeup', { enrollmentId: e0.id, missedSessionId: more[2].id, targetSessionId: tg.id }, 'học bù');
-      R.approve(db, S, mk.id);
+      approve(db, mk.id);
       tg.date = U.today();
       R.markAttendance(db, { ...TCH, teacherId: 'gv3' }, tg.id, R.attendees(db, tg.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
       eq(R.absentStreak(db, e0), 0, 'Buổi vắng gần nhất đã học bù xong thì ngắt chuỗi vắng');
@@ -1271,10 +1420,10 @@ const Tests = (() => {
       R.convertLead(db, ENR, ld2.id, { name: ld2.name, phone: ld2.phone, dob: '2001-01-01', level: 'A1' });
       eq(R.by(db, 'students', ld2.studentId).branchId, 'br2', 'Chuyển đổi khách tư vấn kế thừa chi nhánh');
       throws(() => R.importLeads(db, ENR, [{ name: '', phone: '123' }]), /họ tên|điện thoại/);
-      const bm1 = { ...S, id: 'q1', branchId: 'br1' };
-      throws(() => R.importLeads(db, bm1, [{ name: 'A', phone: '0911223344', branchId: 'br2' }]), /cơ sở của bạn/);
-      R.importLeads(db, bm1, [{ name: 'A', phone: '0911223344' }]);
-      eq(db.leads.at(-1).branchId, 'br1', 'QL cơ sở nhập khách tự gắn cơ sở mình');
+      const scopedEnroll = staffAt(db, 'enroll', 'br1');
+      throws(() => R.importLeads(db, scopedEnroll, [{ name: 'A', phone: '0911223344', branchId: 'br2' }]), /cơ sở của bạn/);
+      R.importLeads(db, scopedEnroll, [{ name: 'A', phone: '0911223344' }]);
+      eq(db.leads.at(-1).branchId, 'br1', 'Nhân viên ghi danh nhập khách tự gắn cơ sở mình');
       const eDebt = R.live(db, b.id)[0];
       db.payments.filter((p) => p.enrollmentId === eDebt.id).forEach((p) => { p.amount = Math.round(eDebt.fee / 2); });
       eq(R.todo(db, ENR).find((x) => x.key === 'debt')?.href, '#/app/enrollments?view=training', 'Ghi danh mở đúng nhóm công nợ trong Đăng ký học');
@@ -1282,7 +1431,7 @@ const Tests = (() => {
     ['CLASS-CAP', 'Sĩ số tối đa chỉnh riêng theo từng lớp và luôn không vượt quá sức chứa phòng học liên kết', () => {
       const db = fresh();
       // Tạo phòng nhỏ 12 chỗ và lớp lớn 25 chỗ -> chặn xếp lịch vào phòng nhỏ hoặc phòng 24 chỗ
-      R.saveMaster(db, S, 'rooms', null, { branchId: 'br1', name: 'P-VIP', capacity: 12 });
+      R.saveMaster(db, OWNER, 'rooms', null, { branchId: 'br1', name: 'P-VIP', capacity: 12 });
       const vipRoom = db.rooms.at(-1);
       const big = R.createClass(db, S, { courseId: 'co2', branchId: 'br1', termId: db.terms[1].id, maxStudents: 25 });
       throws(() => R.setSchedule(db, S, big.id, sched(db, { roomId: 'br1r1' })), /vượt quá sức chứa phòng/);
@@ -1295,7 +1444,7 @@ const Tests = (() => {
       const s0 = R.sessions(db, big.id)[0];
       throws(() => R.rescheduleSession(db, S, s0.id, { date: U.addDays(s0.date, 1), start: s0.start, end: s0.end, roomId: vipRoom.id, teacherId: s0.teacherId, reason: 'Đổi phòng' }), /không đủ chỗ/);
       // Không được hạ sức chứa phòng xuống nhỏ hơn sĩ số tối đa của lớp đang dùng
-      throws(() => R.saveMaster(db, S, 'rooms', 'br1r1', { branchId: 'br1', name: 'P101', capacity: 20 }), /đang gắn với lớp/);
+      throws(() => R.saveMaster(db, OWNER, 'rooms', 'br1r1', { branchId: 'br1', name: 'P101', capacity: 20 }), /đang gắn với lớp/);
       // Lớp nhỏ 6 HV gắn phòng VIP 12 chỗ: ghi danh đến HV thứ 6 đủ, HV thứ 7 bị chặn, và đủ 6 HV đã xác nhận thì mở được lớp
       const small = R.createClass(db, S, { courseId: 'co6', branchId: 'br1', termId: db.terms[1].id, maxStudents: 6 });
       R.setSchedule(db, S, small.id, sched(db, { roomId: vipRoom.id, teacherId: 'gv2' }));
@@ -1330,12 +1479,12 @@ const Tests = (() => {
       R.markAttendance(db, { ...TCH, teacherId: 'gv3' }, sC2.id, R.attendees(db, sC2.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
       const tg = R.sessions(db, c2.id).find((s) => !s.held && s.date >= U.today());
       const mk = R.createRequest(db, ENR, 'makeup', { enrollmentId: ea.id, missedSessionId: sA.id, targetSessionId: tg.id }, 'học bù');
-      R.approve(db, S, mk.id);
+      approve(db, mk.id);
       // C2 có 10 HV + 1 HV học bù = 11 chỗ -> chặn đổi sang phòng 10 chỗ và chặn hạ phòng xuống 10 chỗ
-      R.saveMaster(db, S, 'rooms', null, { branchId: 'br1', name: 'P10', capacity: 10 });
+      R.saveMaster(db, OWNER, 'rooms', null, { branchId: 'br1', name: 'P10', capacity: 10 });
       const r10 = db.rooms.at(-1);
       throws(() => R.rescheduleSession(db, S, tg.id, { date: U.addDays(tg.date, 1), start: tg.start, end: tg.end, roomId: r10.id, teacherId: tg.teacherId, reason: 'Đổi phòng nhỏ' }), /không đủ chỗ/);
-      throws(() => R.saveMaster(db, S, 'rooms', 'br1r2', { branchId: 'br1', name: 'P102', capacity: 10 }), /gồm học bù/);
+      throws(() => R.saveMaster(db, OWNER, 'rooms', 'br1r2', { branchId: 'br1', name: 'P102', capacity: 10 }), /gồm học bù/);
       // Kết thúc sớm lớp C2 -> tự hủy lịch học bù vào buổi chưa dạy và đơn chờ duyệt của C2
       const rqC2 = R.createRequest(db, ENR, 'reserve', { enrollmentId: R.confirmed(db, c2.id)[0].id }, 'bận');
       R.finishClass(db, S, c2.id, 'Dừng sớm');
@@ -1349,19 +1498,18 @@ const Tests = (() => {
       eHold.createdAt = U.addDays(U.today(), -(CFG.holdDays + 2));
       eq(R.expireHolds(db), 1, 'Hết hạn 1 giữ chỗ');
       eq(R.by(db, 'requests', rqHold.id).status, 'Đã hủy', 'Đơn chờ duyệt của giữ chỗ hết hạn tự hủy');
-      // 4. QL cơ sở lưu kiểm tra đầu vào và liên kết khách cho học viên nhiều cơ sở không bị lỗi mergeBranchView
-      const bm = { ...S, id: 'q_edge', name: 'QL CS1', branchId: 'br1', password: 'demo-test' };
-      db.users.push(bm);
+      // 4. Nhân viên ghi danh lưu kiểm tra đầu vào và liên kết khách cho học viên nhiều cơ sở.
+      const enroll = staffAt(db, 'enroll', 'br1');
       const br2Cls = mkClass(db, { branch: 'br2', course: 'co3', s: { roomId: 'br2r1', teacherId: 'gv4', start: '08:00', end: '09:30' } });
       const sharedSt = R.by(db, 'students', ea.studentId);
-      R.enroll(db, S, sharedSt.id, br2Cls.id);
-      const view = branchView(db, bm);
-      R.saveLead(view, bm, null, { name: sharedSt.name, phone: sharedSt.phone || '0912345678', source: 'Tại quầy', branchId: 'br1' });
+      R.enroll(db, ENR, sharedSt.id, br2Cls.id);
+      const view = branchView(db, enroll);
+      R.saveLead(view, enroll, null, { name: sharedSt.name, phone: sharedSt.phone || '0912345678', source: 'Tại quầy', branchId: 'br1' });
       const lid = view.leads.at(-1).id;
-      R.savePlacement(view, bm, 'leads', lid, { day: U.today(), max: 10, level: 'B1', score: '7', skills: {} });
-      R.convertLead(view, bm, lid, { studentId: sharedSt.id });
-      const saved = mergeBranchView(db, view, bm);
-      eq(R.by(saved, 'leads', lid).studentId, sharedSt.id, 'QL cơ sở liên kết khách với HV liên cơ sở thành công');
+      R.savePlacement(view, enroll, 'leads', lid, { day: U.today(), max: 10, level: 'B1', score: '7', skills: {} });
+      R.convertLead(view, enroll, lid, { studentId: sharedSt.id });
+      const saved = mergeBranchView(db, view, enroll);
+      eq(R.by(saved, 'leads', lid).studentId, sharedSt.id, 'Nhân viên ghi danh liên kết khách với học viên liên cơ sở');
       eq(R.by(saved, 'leads', lid).placement.score, 7, 'Lưu được điểm đầu vào trên hồ sơ tư vấn');
     }],
     ['BACKUP', 'Bản sao lưu cũ hợp lệ; tệp trùng mã hoặc đứt liên kết bị từ chối', () => {
@@ -1380,52 +1528,53 @@ const Tests = (() => {
       bad.payments[0].studentId = 'hv-khac';
       throws(() => validateBackup(bad), /phiếu thu/, Error);
       bad.payments = old.payments;
-      bad.users = bad.users.filter((u) => !isSystemManager(u));
-      throws(() => validateBackup(bad), /quản lý toàn hệ thống/, Error);
+      bad.users = bad.users.filter((u) => !isOwner(u));
+      throws(() => validateBackup(bad), /Chủ trung tâm/, Error);
     }],
     ['SEATS', 'Giữ chỗ học bù trước khi ghi danh hoặc đổi phòng, kể cả lịch học bù liên cơ sở', () => {
       const { db, c } = active();
       const other = mkClass(db, { branch: 'br2', s: { roomId: 'br2r1', teacherId: 'gv3', weekdays: [1, 3] } });
-      R.setClassMax(db, S, other.id, 11);
-      R.saveMaster(db, S, 'rooms', 'br2r1', { branchId: 'br2', name: 'P101', capacity: 11 });
-      fill(db, other, 10, true, 40); R.confirmOpen(db, S, other.id);
+      R.setClassMax(db, S2, other.id, 11);
+      R.saveMaster(db, OWNER, 'rooms', 'br2r1', { branchId: 'br2', name: 'P101', capacity: 11 });
+      fill(db, other, 10, true, 40); R.confirmOpen(db, S2, other.id);
       const [missed] = past(db, c, 1), target = R.sessions(db, other.id)[0], e = R.confirmed(db, c.id)[0].id;
       R.markAttendance(db, TCH, missed.id, [{ enrollmentId: e, status: 'Vắng' }]);
       const r = R.createRequest(db, ENR, 'makeup', { enrollmentId: e, missedSessionId: missed.id, targetSessionId: target.id }, 'Bù buổi vắng');
       throws(() => R.enroll(db, ENR, 'hv1', other.id), /hết chỗ.*học bù/);
       const branchUser = { ...S, id: 'branch-user', branchId: 'br2', password: 'demo-test' };
       db.users.push(branchUser);
+      const enroll = staffAt(db, 'enroll', 'br2');
       const finishing = structuredClone(db), held = R.sessions(finishing, other.id)[1];
       held.date = U.today();
-      R.markAttendance(finishing, S, held.id, R.attendees(finishing, held.id).map(({ e: row }) => ({ enrollmentId: row.id, status: 'Có mặt' })));
+      R.markAttendance(finishing, teacherFor(finishing, held.id), held.id, R.attendees(finishing, held.id).map(({ e: row }) => ({ enrollmentId: row.id, status: 'Có mặt' })));
       const closingView = branchView(finishing, branchUser);
       R.finishClass(closingView, branchUser, other.id, 'Kết thúc sớm');
       const closed = mergeBranchView(finishing, closingView, branchUser);
       eq(R.by(closed, 'requests', r.id).status, 'Đã hủy', 'Kết thúc lớp học bù tại cơ sở đích đóng luôn lịch liên cơ sở');
-      const view = branchView(db, branchUser);
+      const view = branchView(db, enroll);
       eq(view.requests.some((row) => row.id === r.id), false, 'Chỉ hiện số chỗ học bù liên cơ sở');
       eq(enrollmentSeats(view, R.by(view, 'classes', other.id)), 0, 'Cơ sở đích hiển thị đúng số chỗ');
-      R.saveMaster(view, branchUser, 'students', null, { name: 'Học viên mới', dob: '2005-01-01', phone: '0900000099', level: 'A1', status: 'Hoạt động' });
-      throws(() => R.enroll(view, branchUser, view.students.at(-1).id, other.id), /hết chỗ.*học bù/);
+      R.saveMaster(view, enroll, 'students', null, { name: 'Học viên mới', dob: '2005-01-01', phone: '0900000099', level: 'A1', status: 'Hoạt động' });
+      throws(() => R.enroll(view, enroll, view.students.at(-1).id, other.id), /hết chỗ.*học bù/);
       const whenFree = structuredClone(db);
-      R.reject(whenFree, S, r.id, 'Khách xin hủy lịch bù');
-      const freshView = branchView(whenFree, branchUser);
+      reject(whenFree, r.id, 'Khách xin hủy lịch bù');
+      const freshView = branchView(whenFree, enroll);
       eq(enrollmentSeats(freshView, R.by(freshView, 'classes', other.id)), 1);
-      R.saveMaster(freshView, branchUser, 'students', null, { name: 'Học viên mới', dob: '2005-01-01', phone: '0900000099', level: 'A1', status: 'Hoạt động' });
-      R.enroll(freshView, branchUser, freshView.students.at(-1).id, other.id);
-      eq(R.live(mergeBranchView(whenFree, freshView, branchUser), other.id).length, 11, 'Cho ghi danh khi ghế học bù đã được trả');
-      R.reject(db, S, r.id, 'Khách xin hủy lịch bù');
+      R.saveMaster(freshView, enroll, 'students', null, { name: 'Học viên mới', dob: '2005-01-01', phone: '0900000099', level: 'A1', status: 'Hoạt động' });
+      R.enroll(freshView, enroll, freshView.students.at(-1).id, other.id);
+      eq(R.live(mergeBranchView(whenFree, freshView, enroll), other.id).length, 11, 'Cho ghi danh khi ghế học bù đã được trả');
+      reject(db, r.id, 'Khách xin hủy lịch bù');
       const booking = R.createRequest(db, ENR, 'makeup', { enrollmentId: e, missedSessionId: missed.id, targetSessionId: target.id }, 'Sắp lại lịch bù');
-      R.approve(db, S, booking.id);
+      approve(db, booking.id);
       R.by(db, 'sessions', target.id).date = U.today();
-      R.markAttendance(db, S, target.id, [{ enrollmentId: e, status: 'Có mặt' }]);
+      R.markAttendance(db, teacherFor(db, target.id), target.id, [{ enrollmentId: e, status: 'Có mặt' }]);
       const originUser = { ...S, id: 'origin-user', branchId: 'br1', password: 'demo-test' };
       db.users.push(originUser);
       const originView = branchView(db, originUser);
       eq(R.report(originView).attRate, 1, 'Cơ sở gốc tính chuyên cần học bù đã hoàn thành');
       eq(R.makeupMissed(originView, e).length, 0, 'Buổi đã học bù không được đặt lại');
       originView.requests.find((row) => row.id === booking.id).status = 'Đã hủy';
-      throws(() => mergeBranchView(db, originView, originUser), /học bù đã điểm danh ở cơ sở khác/);
+      throws(() => mergeBranchView(db, originView, originUser), /học bù đã được điểm danh ở cơ sở khác/);
     }],
     ['TRANSFER', 'Học bổng toàn phần được xác nhận khi chuyển lớp và học lại; không sinh phiếu thu 0 đồng', () => {
       const db = fresh(), a = mkClass(db), b = mkClass(db, { s: { roomId: 'br1r2', teacherId: 'gv3' } });
@@ -1433,16 +1582,16 @@ const Tests = (() => {
       const e = R.live(db, a.id)[0], count = db.payments.length;
       R.setDiscount(db, S, e.id, { kind: 'pct', value: 100, reason: 'Học bổng toàn phần' });
       const request = R.createRequest(db, ENR, 'transfer', { enrollmentId: e.id, toClassId: b.id }, 'Đổi giáo viên');
-      R.approve(db, S, request.id);
+      approve(db, request.id);
       eq(R.live(db, b.id)[0].status, 'Đã xác nhận');
       eq(db.payments.length, count);
       const { db: next, c } = active();
       const resumedClass = mkClass(next, { s: { roomId: 'br1r2', teacherId: 'gv3' } });
       const old = R.confirmed(next, c.id)[0];
-      R.voidPayment(next, S, next.payments.find((p) => p.enrollmentId === old.id).id, 'Cấp học bổng');
+      R.voidPayment(next, ACC, next.payments.find((p) => p.enrollmentId === old.id).id, 'Cấp học bổng');
       R.setDiscount(next, S, old.id, { kind: 'pct', value: 100, reason: 'Học bổng toàn phần' });
       const reserve = R.createRequest(next, ENR, 'reserve', { enrollmentId: old.id }, 'Tạm dừng');
-      R.approve(next, S, reserve.id);
+      approve(next, reserve.id);
       const paymentCount = next.payments.length;
       const resumed = R.resume(next, ENR, next.reservations[0].id, resumedClass.id);
       eq(resumed.fee, 0); eq(resumed.status, 'Đã xác nhận'); eq(next.payments.length, paymentCount);
@@ -1457,11 +1606,11 @@ const Tests = (() => {
       const missed = past(db, c, 2), targets = R.sessions(db, other.id).slice(0, 2), e = R.confirmed(db, c.id)[0];
       missed.forEach((s) => R.markAttendance(db, TCH, s.id, [{ enrollmentId: e.id, status: 'Vắng' }]));
       const bookings = missed.map((s, i) => R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: s.id, targetSessionId: targets[i].id }, 'Bù buổi vắng'));
-      bookings.forEach((r) => R.approve(db, S, r.id));
+      bookings.forEach((r) => approve(db, r.id));
       targets[0].date = U.today();
-      R.markAttendance(db, S, targets[0].id, [{ enrollmentId: e.id, status: 'Có mặt' }]);
+      R.markAttendance(db, teacherFor(db, targets[0].id), targets[0].id, [{ enrollmentId: e.id, status: 'Có mặt' }]);
       const reserve = R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'Bảo lưu');
-      R.approve(db, S, reserve.id);
+      approve(db, reserve.id);
       eq(bookings[0].status, 'Đã duyệt'); eq(bookings[1].status, 'Đã hủy');
       eq(R.attendees(db, targets[0].id).find((row) => row.e.id === e.id).makeup.id, bookings[0].id);
       eq(R.report(db).attRate, 0.5);
@@ -1473,18 +1622,17 @@ const Tests = (() => {
     }],
     ['APPOINTMENT', 'Nhân viên tư vấn dùng chung không thể đặt lịch trùng ở hai cơ sở', () => {
       const db = fresh(), staff = db.users.find((u) => u.role === 'enroll');
-      const manager = { ...S, id: 'manager-cs', branchId: 'br2', password: 'demo-test' };
-      db.users.push(manager);
+      const enroll = staffAt(db, 'enroll', 'br2');
       const slot = { date: U.addDays(U.today(), 1), start: '10:00', end: '10:30', type: 'Tư vấn', ownerId: staff.id };
       R.saveLead(db, staff, null, { name: 'Khách CS1', phone: '0912345670', source: 'Zalo', branchId: 'br1' });
       R.saveLeadAppointment(db, staff, db.leads.at(-1).id, null, slot);
       R.saveLead(db, staff, null, { name: 'Khách CS2', phone: '0912345671', source: 'Zalo', branchId: 'br2' });
-      const leadId = db.leads.at(-1).id, view = branchView(db, manager);
-      R.saveLeadAppointment(view, manager, leadId, null, slot);
-      throws(() => mergeBranchView(db, view, manager), /Lịch hẹn trùng/);
+      const leadId = db.leads.at(-1).id, view = branchView(db, enroll);
+      R.saveLeadAppointment(view, enroll, leadId, null, slot);
+      throws(() => mergeBranchView(db, view, enroll), /Lịch hẹn trùng/);
       const a = view.leads[0].appointments[0];
-      R.saveLeadAppointment(view, manager, leadId, a.id, { ...slot, start: '10:30', end: '11:00' });
-      eq(mergeBranchView(db, view, manager).leads.at(-1).appointments[0].start, '10:30');
+      R.saveLeadAppointment(view, enroll, leadId, a.id, { ...slot, start: '10:30', end: '11:00' });
+      eq(mergeBranchView(db, view, enroll).leads.at(-1).appointments[0].start, '10:30');
     }],
     ['REPORT', 'Hoàn tiền phân bổ theo nguồn số dư, ngày chi và đợt; sĩ số đang học loại lớp đã đóng và đăng ký chờ phí', () => {
       const { db, c } = active(), learner = R.confirmed(db, c.id)[0];
@@ -1495,7 +1643,7 @@ const Tests = (() => {
       const older = R.enroll(db, ENR, learner.studentId, ended.id);
       R.addPayment(db, ACC, older.id, { amount: 1000, method: 'Tiền mặt' });
       const [s] = past(db, ended, 1);
-      R.markAttendance(db, S, s.id, R.attendees(db, s.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
+      R.markAttendance(db, teacherFor(db, s.id), s.id, R.attendees(db, s.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
       R.finishClass(db, S, ended.id, 'Kết thúc sớm');
       R._balance(db, learner.studentId, 2000, 'Số dư đợt tiếp theo', '', S.name, learner.id);
       R.addPayment(db, ACC, R.enroll(db, ENR, 'hv1', c.id).id, { amount: 1000, method: 'Tiền mặt' });
@@ -1542,38 +1690,39 @@ const Tests = (() => {
       throws(() => R.rescheduleSession(db, S, first.id, { ...first, date: U.addDays(term.end, 1), reason: 'Đổi lịch' }), /Ngày khai giảng phải nằm/);
       throws(() => R.bulkShiftPlan(db, S, { from: term.end, to: term.end, reason: 'Nghỉ lễ', classId: c.id }), /Ngày khai giảng phải nằm/);
     }],
-    ['DEEP-AUDIT', 'QL cơ sở không sinh trùng mã hoặc trùng hồ sơ học viên liên cơ sở và không sửa điểm danh làm hỏng học bù liên cơ sở', () => {
+    ['DEEP-AUDIT', 'Ghi danh chặn hồ sơ trùng và điều chỉnh điểm danh giữ lịch sử học bù liên cơ sở', () => {
       const db = Seed.build(); R.migrate(db); R.prepareDefaultBranchManagers(db);
-      R.setupDefaultBranchManagers(db, S, { quanlycoso1: 'pass1234', quanlycoso2: 'pass1234', quanlycoso3: 'pass1234', quanlycoso4: 'pass1234' });
+      R.setupDefaultBranchManagers(db, OWNER, { quanlycoso1: 'pass1234', quanlycoso2: 'pass1234', quanlycoso3: 'pass1234', quanlycoso4: 'pass1234' });
       const bm1 = db.users.find((u) => u.username === 'quanlycoso1');
-      R.saveMaster(db, S, 'students', null, { code: '', name: 'HV Riêng CS2', dob: '2010-01-01', phone: '0911000222', email: '', level: 'A1', status: 'Hoạt động', branchId: 'br2' });
+      const enroll = staffAt(db, 'enroll', 'br1');
+      R.saveMaster(db, ENR, 'students', null, { code: '', name: 'HV Riêng CS2', dob: '2010-01-01', phone: '0911000222', email: '', level: 'A1', status: 'Hoạt động', branchId: 'br2' });
       const stBr2 = db.students.at(-1);
-      // 1) Auto-generated code by bm1 must NOT collide with br2's student code
-      const v1 = branchView(db, bm1);
-      R.saveMaster(v1, bm1, 'students', null, { code: '', name: 'HV Mới CS1', dob: '2010-02-02', phone: '0911000111', email: '', level: 'A1', status: 'Hoạt động' });
-      R.importStudents(v1, bm1, [['Họ tên', 'Ngày sinh', 'Điện thoại'], ['HV Import CS1', '2010-03-03', '0911000333']]);
-      const merged = mergeBranchView(db, v1, bm1);
+      // 1) Mã học viên tự cấp của ghi danh phải duy nhất trên cả hệ thống.
+      const v1 = branchView(db, enroll);
+      R.saveMaster(v1, enroll, 'students', null, { code: '', name: 'HV Mới CS1', dob: '2010-02-02', phone: '0911000111', email: '', level: 'A1', status: 'Hoạt động' });
+      R.importStudents(v1, enroll, [['Họ tên', 'Ngày sinh', 'Điện thoại'], ['HV Import CS1', '2010-03-03', '0911000333']]);
+      const merged = mergeBranchView(db, v1, enroll);
       const codes = merged.students.map((s) => s.code);
-      eq(new Set(codes).size, codes.length, 'Mã học viên duy nhất toàn hệ thống sau khi QL cơ sở thêm/nhập');
+      eq(new Set(codes).size, codes.length, 'Mã học viên duy nhất toàn hệ thống sau khi ghi danh thêm/nhập');
       // 2) Manual duplicate code or duplicate (name + phone) across branches must be rejected
-      const vDupCode = branchView(merged, bm1);
-      R.saveMaster(vDupCode, bm1, 'students', null, { code: stBr2.code, name: 'HV Khác Tên', dob: '2010-04-04', phone: '0911000444', email: '', level: 'A1', status: 'Hoạt động' });
-      throws(() => mergeBranchView(merged, vDupCode, bm1), /Mã học viên này đã tồn tại ở một cơ sở khác/);
-      const vDupPerson = branchView(merged, bm1);
-      R.saveMaster(vDupPerson, bm1, 'students', null, { code: '', name: 'HV Riêng CS2', dob: '2010-01-01', phone: '0911000222', email: '', level: 'A1', status: 'Hoạt động' });
-      throws(() => mergeBranchView(merged, vDupPerson, bm1), /đã có hồ sơ ở cơ sở khác/);
+      const vDupCode = branchView(merged, enroll);
+      R.saveMaster(vDupCode, enroll, 'students', null, { code: stBr2.code, name: 'HV Khác Tên', dob: '2010-04-04', phone: '0911000444', email: '', level: 'A1', status: 'Hoạt động' });
+      throws(() => mergeBranchView(merged, vDupCode, enroll), /Mã học viên này đã tồn tại ở một cơ sở khác/);
+      const vDupPerson = branchView(merged, enroll);
+      R.saveMaster(vDupPerson, enroll, 'students', null, { code: '', name: 'HV Riêng CS2', dob: '2010-01-01', phone: '0911000222', email: '', level: 'A1', status: 'Hoạt động' });
+      throws(() => mergeBranchView(merged, vDupPerson, enroll), /đã có hồ sơ ở cơ sở khác/);
       // 3) Branch manager cannot edit missed session attendance when cross-branch makeup exists
       const c1 = merged.classes.find((c) => c.branchId === 'br1' && c.status === 'Đang học');
-      const c2 = R.createClass(merged, S, { courseId: c1.courseId, branchId: 'br2', termId: c1.termId });
+      const c2 = R.createClass(merged, S2, { courseId: c1.courseId, branchId: 'br2', termId: c1.termId });
       const rm2 = merged.rooms.find((r) => r.branchId === 'br2'), t2 = merged.teachers.find((t) => t.id !== c1.teacherId && t.status === 'Đang dạy');
-      R.setSchedule(merged, S, c2.id, { weekdays: [0], start: '14:00', end: '15:30', roomId: rm2.id, teacherId: t2.id, startDate: U.addDays(U.today(), 1) });
+      R.setSchedule(merged, S2, c2.id, { weekdays: [0], start: '14:00', end: '15:30', roomId: rm2.id, teacherId: t2.id, startDate: R.by(merged, 'terms', c1.termId).start });
       c2.status = 'Đang học';
       const e1 = merged.enrollments.find((e) => e.classId === c1.id && e.status === 'Đã xác nhận');
       const sMissed = R.sessions(merged, c1.id).find((s) => s.date <= U.today());
-      R.markAttendance(merged, S, sMissed.id, [{ enrollmentId: e1.id, status: 'Vắng' }], 'Đánh vắng');
-      const sTarget = R.sessions(merged, c2.id).find((s) => !s.held && s.date >= U.today());
-      const mk = R.createRequest(merged, S, 'makeup', { enrollmentId: e1.id, missedSessionId: sMissed.id, targetSessionId: sTarget.id }, 'Bù liên CS');
-      R.approve(merged, S, mk.id, 'OK');
+      R.markAttendance(merged, bm1, sMissed.id, [{ enrollmentId: e1.id, status: 'Vắng' }], 'Đánh vắng');
+      const sTarget = R.sessions(merged, c2.id).find((s) => !s.held && s.date > U.today());
+      const mk = R.createRequest(merged, ENR, 'makeup', { enrollmentId: e1.id, missedSessionId: sMissed.id, targetSessionId: sTarget.id }, 'Bù liên CS');
+      approve(merged, mk.id, 'OK');
       const vAtt = branchView(merged, bm1);
       R.markAttendance(vAtt, bm1, sMissed.id, [{ enrollmentId: e1.id, status: 'Có mặt' }], 'Sửa nhầm');
       throws(() => mergeBranchView(merged, vAtt, bm1), /giữa các cơ sở/);
@@ -1588,39 +1737,39 @@ const Tests = (() => {
       // Makeup + transfer into same target class + no deadlock when makeup absent
       R.markAttendance(db, TCH, l[0].id, R.attendees(db, l[0].id).map(({ e }) => ({ enrollmentId: e.id, status: e.id === e1.id ? 'Vắng' : 'Có mặt' })));
       const term = R.by(db, 'terms', c.termId);
-      const c2 = R.createClass(db, S, { courseId: c.courseId, branchId: 'br2', termId: c.termId });
+      const c2 = R.createClass(db, S2, { courseId: c.courseId, branchId: 'br2', termId: c.termId });
       const rm2 = db.rooms.find((r) => r.branchId === 'br2');
-      R.setSchedule(db, S, c2.id, { weekdays: [0], start: '14:00', end: '15:30', roomId: rm2.id, teacherId: 'gv3', startDate: term.start });
+      R.setSchedule(db, S2, c2.id, { weekdays: [0], start: '14:00', end: '15:30', roomId: rm2.id, teacherId: 'gv3', startDate: term.start });
       c2.status = 'Đang học';
       const tg = R.sessions(db, c2.id)[0]; tg.date = U.addDays(U.today(), 2);
       const mk = R.createRequest(db, ENR, 'makeup', { enrollmentId: e1.id, missedSessionId: l[0].id, targetSessionId: tg.id }, 'Bù');
-      R.approve(db, S, mk.id, 'OK');
+      approve(db, mk.id, 'OK');
       // Student CAN request transfer to c2 without self-conflict with own makeup request
       const tr = R.createRequest(db, ENR, 'transfer', { enrollmentId: e1.id, toClassId: c2.id }, 'Chuyển sang lớp mới');
       eq(tr.status, 'Chờ duyệt');
-      R.reject(db, S, tr.id, 'Hoãn chuyển');
+      reject(db, tr.id, 'Hoãn chuyển');
       // Mark makeup session held with student ABSENT (done=false) -> can still fix original session to Có mặt!
       tg.date = U.today();
-      R.markAttendance(db, S, tg.id, [{ enrollmentId: e1.id, status: 'Vắng' }], 'Không tới buổi bù');
+      R.markAttendance(db, teacherFor(db, tg.id), tg.id, [{ enrollmentId: e1.id, status: 'Vắng' }], 'Không tới buổi bù');
       eq(mk.data.done, false);
-      R.markAttendance(db, S, l[0].id, [{ enrollmentId: e1.id, status: 'Có mặt' }], 'Sửa nhầm điểm danh');
+      R.markAttendance(db, teacherFor(db, l[0].id), l[0].id, [{ enrollmentId: e1.id, status: 'Có mặt' }], 'Sửa nhầm điểm danh');
       eq(db.attendance.find((a) => a.sessionId === l[0].id && a.enrollmentId === e1.id).status, 'Có mặt');
       // R.deleteClass blocks deleting cancelled class referenced by transfer request
-      const c3 = R.createClass(db, S, { courseId: c.courseId, branchId: 'br2', termId: c.termId });
-      R.setSchedule(db, S, c3.id, { weekdays: [6], start: '14:00', end: '15:30', roomId: rm2.id, teacherId: 'gv3', startDate: term.start });
-      R.openRegistration(db, S, c3.id);
+      const c3 = R.createClass(db, S2, { courseId: c.courseId, branchId: 'br2', termId: c.termId });
+      R.setSchedule(db, S2, c3.id, { weekdays: [6], start: '14:00', end: '15:30', roomId: rm2.id, teacherId: 'gv3', startDate: term.start });
+      R.openRegistration(db, S2, c3.id);
       R.createRequest(db, ENR, 'transfer', { enrollmentId: e1.id, toClassId: c3.id }, 'Thử chuyển');
-      R.cancelClass(db, S, c3.id);
-      throws(() => R.deleteClass(db, S, c3.id), /lịch sử yêu cầu chuyển lớp/);
+      R.cancelClass(db, S2, c3.id);
+      throws(() => R.deleteClass(db, S2, c3.id), /lịch sử yêu cầu chuyển lớp/);
     }],
     ['DEEP-AUDIT', 'leadStatus khi bảo lưu; ghi danh sau buổi học cùng ngày; confirmSessions khử trùng; kiểm tra đầu vào & reminders chuẩn xác', () => {
       const { db, c } = active();
       // 1) leadStatus stays Đã ghi danh after reserve
       const term = R.by(db, 'terms', c.termId);
-      const cOpen = R.createClass(db, S, { courseId: c.courseId, branchId: 'br2', termId: c.termId });
+      const cOpen = R.createClass(db, S2, { courseId: c.courseId, branchId: 'br2', termId: c.termId });
       const rm2 = db.rooms.find((r) => r.branchId === 'br2');
-      R.setSchedule(db, S, cOpen.id, { weekdays: [0], start: '10:00', end: '11:30', roomId: rm2.id, teacherId: 'gv3', startDate: term.start });
-      R.openRegistration(db, S, cOpen.id);
+      R.setSchedule(db, S2, cOpen.id, { weekdays: [0], start: '10:00', end: '11:30', roomId: rm2.id, teacherId: 'gv3', startDate: term.start });
+      R.openRegistration(db, S2, cOpen.id);
       R.saveLead(db, ENR, null, { name: 'Khách Bảo Lưu', phone: '0909111222', source: 'Website', branchId: 'br2' });
       const ld = db.leads.at(-1);
       R.convertLead(db, ENR, ld.id, { name: 'Khách Bảo Lưu', phone: '0909111222', dob: '2000-01-01', level: 'A1' });
@@ -1628,7 +1777,7 @@ const Tests = (() => {
       R.addPayment(db, ACC, en.id, { amount: en.fee, method: 'Tiền mặt' });
       cOpen.status = 'Đang học';
       const rvReq = R.createRequest(db, ENR, 'reserve', { enrollmentId: en.id }, 'Bận');
-      R.approve(db, S, rvReq.id, 'Duyệt');
+      approve(db, rvReq.id, 'Duyệt');
       eq(R.leadStatus(db, ld), 'Đã ghi danh', 'Bảo lưu vẫn giữ trạng thái Đã ghi danh');
       // 2) Same-day enrollment after held session & Chờ đóng phí not penalized in heldFor
       const sToday = R.sessions(db, cOpen.id)[0]; sToday.date = U.today(); sToday.held = true;
@@ -1638,9 +1787,9 @@ const Tests = (() => {
       eq(R.heldFor(db, lateEn), 0, 'Ghi danh sau buổi đã điểm danh cùng ngày: heldFor = 0');
       eq(R.studied(db, lateEn), 0, 'Không bị trừ tiền buổi chưa học');
       // 3) confirmSessions deduplicates ids; saveExamScores blocks non-LIVE; saveMaster blocks future dob & bad parentPhone
-      const confirmMsg = R.confirmSessions(db, S, [sToday.id, sToday.id], 'Đã xác nhận');
+      const confirmMsg = R.confirmSessions(db, { ...S, branchId: cOpen.branchId }, [sToday.id, sToday.id], 'Đã xác nhận');
       eq(confirmMsg, 'Đã xác nhận 1 ca dạy');
-      throws(() => R.saveExamScores(db, S, en.id, { final: '85' }), /đang theo học hoặc đã hoàn thành/);
+      throws(() => R.saveExamScores(db, teacherFor(db, sToday.id), en.id, { final: '85' }), /đang theo học hoặc đã hoàn thành/);
       throws(() => R.saveMaster(db, ENR, 'students', null, { code: '', name: 'HV Tương Lai', dob: '2099-01-01', phone: '0912345678', email: '', level: 'A1', status: 'Hoạt động' }), /không được ở tương lai/);
       throws(() => R.saveMaster(db, ENR, 'students', null, { code: '', name: 'HV Sai PH', dob: '2010-01-01', phone: '0912345678', email: '', level: 'A1', status: 'Hoạt động', parentPhone: 'abc' }), /Điện thoại phụ huynh không hợp lệ/);
       // 4) parseLeadRows accepts 8-digit phone matching saveLead
@@ -1674,42 +1823,42 @@ const Tests = (() => {
       const e1 = R.enroll(db, ENR, ld.studentId, cOpen.id, { leadId: ld.id });
       R.addPayment(db, ACC, e1.id, { amount: e1.fee, method: 'Tiền mặt' });
       const rqCancel1 = R.createRequest(db, ENR, 'cancel', { enrollmentId: e1.id }, 'Đổi ý');
-      R.approve(db, S, rqCancel1.id, 'OK');
+      approve(db, rqCancel1.id, 'OK');
       eq(R.admissionReport(db).sources.find((x) => x.source === 'TikTokAudit').enrolled, 0, 'Hủy đăng ký không tính đã ghi danh');
       const beforeRenew = R.admissionReport(db).renewed;
       const e2 = R.enroll(db, ENR, finEn.studentId, cOpen.id, { renewFrom: finEn.id });
       R.addPayment(db, ACC, e2.id, { amount: e2.fee, method: 'Tiền mặt' });
       const rqCancel2 = R.createRequest(db, ENR, 'cancel', { enrollmentId: e2.id }, 'Hủy học tiếp');
-      R.approve(db, S, rqCancel2.id, 'OK');
+      approve(db, rqCancel2.id, 'OK');
       eq(R.admissionReport(db).renewed, beforeRenew, 'Hủy đăng ký học tiếp không tính tái đăng ký');
       // 1b) Direct renewal (without renewFrom) followed by transfer still counts as renewed
       const e3 = R.enroll(db, ENR, finEn.studentId, cOpen.id);
       e3.createdAt = U.addDays(U.today(), 1);
       R.addPayment(db, ACC, e3.id, { amount: e3.fee, method: 'Tiền mặt' });
       const fc0 = R.by(db, 'courses', cOpen.courseId);
-      const cAlt = R.createClass(db, S, { courseId: fc0.id, branchId: 'br2', termId: cOpen.termId });
+      const cAlt = R.createClass(db, S2, { courseId: fc0.id, branchId: 'br2', termId: cOpen.termId });
       const rmAlt = db.rooms.find((r) => r.branchId === 'br2');
       const tAlt = db.teachers.find((t) => t.id !== cOpen.teacherId && t.status === 'Đang dạy');
-      R.setSchedule(db, S, cAlt.id, { weekdays: [6], start: '09:00', end: '10:30', roomId: rmAlt.id, teacherId: tAlt.id, startDate: R.by(db, 'terms', cOpen.termId).start });
-      R.openRegistration(db, S, cAlt.id);
+      R.setSchedule(db, S2, cAlt.id, { weekdays: [6], start: '09:00', end: '10:30', roomId: rmAlt.id, teacherId: tAlt.id, startDate: R.by(db, 'terms', cOpen.termId).start });
+      R.openRegistration(db, S2, cAlt.id);
       const rqTrRen = R.createRequest(db, ENR, 'transfer', { enrollmentId: e3.id, toClassId: cAlt.id }, 'Đổi cơ sở');
-      R.approve(db, S, rqTrRen.id, 'OK');
+      approve(db, rqTrRen.id, 'OK');
       eq(R.admissionReport(db).renewed, beforeRenew + 1, 'Tái đăng ký rồi chuyển lớp vẫn tính tái đăng ký');
       // 2) Transfer fixed-amount discount updates discount.value to match new amount
       const fc = R.by(db, 'courses', cOpen.courseId);
-      R.saveMaster(db, S, 'courses', null, { code: 'A1PLUS', name: 'A1 Plus', level: fc.level, fee: fc.fee + 2000000, sessions: fc.sessions, examMax: 100 });
+      R.saveMaster(db, OWNER, 'courses', null, { code: 'A1PLUS', name: 'A1 Plus', level: fc.level, fee: fc.fee + 2000000, sessions: fc.sessions, examMax: 100 });
       const tc = db.courses.at(-1);
-      const cVip = R.createClass(db, S, { courseId: tc.id, branchId: cOpen.branchId, termId: cOpen.termId });
+      const cVip = R.createClass(db, mgrFor(cOpen.branchId), { courseId: tc.id, branchId: cOpen.branchId, termId: cOpen.termId });
       const rm = db.rooms.find((r) => r.branchId === cOpen.branchId);
       const tch = db.teachers.find((t) => t.status === 'Đang dạy');
-      R.setSchedule(db, S, cVip.id, { weekdays: [0], start: '09:00', end: '10:30', roomId: rm.id, teacherId: tch.id, startDate: R.by(db, 'terms', cOpen.termId).start });
-      R.openRegistration(db, S, cVip.id);
+      R.setSchedule(db, mgrFor(cOpen.branchId), cVip.id, { weekdays: [0], start: '09:00', end: '10:30', roomId: rm.id, teacherId: tch.id, startDate: R.by(db, 'terms', cOpen.termId).start });
+      R.openRegistration(db, mgrFor(cOpen.branchId), cVip.id);
       R.saveMaster(db, ENR, 'students', null, { code: '', name: 'HV Giảm Tiền', dob: '2010-01-01', phone: '0903444555', email: '', level: 'A1', status: 'Hoạt động' });
       const stDisc = db.students.at(-1);
       const eDisc = R.enroll(db, ENR, stDisc.id, cOpen.id);
-      R.setDiscount(db, S, eDisc.id, { kind: 'amt', value: 500000, reason: 'Ưu đãi' });
+      R.setDiscount(db, { ...S, branchId: cOpen.branchId }, eDisc.id, { kind: 'amt', value: 500000, reason: 'Ưu đãi' });
       const rqTr = R.createRequest(db, ENR, 'transfer', { enrollmentId: eDisc.id, toClassId: cVip.id }, 'Đổi lớp');
-      R.approve(db, S, rqTr.id, 'OK');
+      approve(db, rqTr.id, 'OK');
       const nDisc = db.enrollments.find((x) => x.transferredFrom === eDisc.id);
       eq(nDisc.discount.value, nDisc.discount.amount, 'discount.value khớp discount.amount sau chuyển lớp');
       // 3) R.setPlan blocks expired hold; R.saveMaster blocks duplicate room name in same branch
@@ -1717,7 +1866,7 @@ const Tests = (() => {
       const eExp = R.enroll(db, ENR, db.students.at(-1).id, cOpen.id);
       eExp.createdAt = U.addDays(U.today(), -(CFG.holdDays + 2));
       throws(() => R.setPlan(db, ACC, eExp.id, [{ due: U.addDays(U.today(), 7), amount: eExp.fee }]), /quá hạn giữ chỗ/);
-      throws(() => R.saveMaster(db, S, 'rooms', null, { branchId: rm.branchId, name: rm.name, capacity: 20 }), /đã tồn tại trong chi nhánh/);
+      throws(() => R.saveMaster(db, OWNER, 'rooms', null, { branchId: rm.branchId, name: rm.name, capacity: 20 }), /đã tồn tại trong chi nhánh/);
       // 4) R.confirmOpen blocks retired teacher; R.resume blocks same class
       const tchOpen = R.by(db, 'teachers', cOpen.teacherId);
       while (R.confirmed(db, cOpen.id).length < R.classMin(cOpen)) {
@@ -1731,7 +1880,7 @@ const Tests = (() => {
       R.confirmOpen(db, S, cOpen.id);
       const eRes = R.confirmed(db, cOpen.id)[0];
       const rqRes = R.createRequest(db, ENR, 'reserve', { enrollmentId: eRes.id }, 'Nghỉ tạm');
-      R.approve(db, S, rqRes.id, 'OK');
+      approve(db, rqRes.id, 'OK');
       const rv = db.reservations.find((r) => r.enrollmentId === eRes.id);
       throws(() => R.resume(db, ENR, rv.id, cOpen.id), /chọn một lớp khác lớp đã bảo lưu/);
     }],
@@ -1764,7 +1913,7 @@ const Tests = (() => {
         eq(score.myHeld, 0); eq(score.rate, null);
         eq(R.studied(db, heldLate), Math.round(heldLate.fee / R.sessions(db, c.id).length));
         const cancel = R.createRequest(db, ENR, 'cancel', { enrollmentId: paidLater.id }, 'Đổi kế hoạch');
-        R.approve(db, S, cancel.id);
+        approve(db, cancel.id);
         eq(R.by(db, 'students', paidLater.studentId).balance, paidLater.fee, 'Hoàn đủ tiền vì chưa thuộc buổi đã tổ chức');
       });
     })],
@@ -1777,22 +1926,22 @@ const Tests = (() => {
       const open = (c, id) => {
         const e = R.enroll(db, ENR, id, c.id);
         R.addPayment(db, ACC, e.id, { amount: e.fee, method: 'Tiền mặt' });
-        R.confirmOpen(db, S, c.id); R.setClassMax(db, S, c.id, 2);
+        const m = mgrFor(c.branchId);
+        R.confirmOpen(db, m, c.id); R.setClassMax(db, m, c.id, 2);
       };
       open(a, 'hv1'); open(b, 'hv2');
       for (const s of [aFirst, bFirst]) {
-        R.markAttendance(db, S, s.id, R.attendees(db, s.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
+        R.markAttendance(db, teacherFor(db, s.id), s.id, R.attendees(db, s.id).map(({ e }) => ({ enrollmentId: e.id, status: 'Có mặt' })));
       }
       R.by(db, 'students', 'hv1').branchId = 'br2';
-      const bm = { ...S, id: 'bm2', branchId: 'br2', password: 'demo-test' };
-      db.users.push(bm);
+      const enroll = staffAt(db, 'enroll', 'br2');
       withDate('2026-12-02', () => {
-        const view = branchView(db, bm);
-        const e = R.enroll(view, bm, 'hv1', b.id);
-        eq(R.by(mergeBranchView(db, view, bm), 'enrollments', e.id).classId, b.id, 'Cho ghi danh khi chỉ trùng buổi đã dạy');
+        const view = branchView(db, enroll);
+        const e = R.enroll(view, enroll, 'hv1', b.id);
+        eq(R.by(mergeBranchView(db, view, enroll), 'enrollments', e.id).classId, b.id, 'Cho ghi danh khi chỉ trùng buổi đã dạy');
         const future = R.sessions(db, a.id)[1];
         R.rescheduleSession(db, S, future.id, { ...future, date: bFuture.date, reason: 'Đổi buổi sắp tới' });
-        throws(() => mergeBranchView(db, view, bm), /trùng lịch/, RuleError);
+        throws(() => mergeBranchView(db, view, enroll), /trùng lịch/, RuleError);
         throws(() => R.enroll(db, ENR, 'hv1', b.id), /trùng lịch/);
       });
     })],
@@ -1807,17 +1956,16 @@ const Tests = (() => {
       for (const [c, amount] of [[p1, 800000], [p2, 700000]]) {
         const e = R.enroll(db, ENR, 'hv1', c.id);
         R.addPayment(db, ACC, e.id, { amount, method: 'Tiền mặt' });
-        R.cancelClass(db, S, c.id);
+        R.cancelClass(db, mgrFor(c.branchId), c.id);
       }
       const e = R.enroll(db, ENR, 'hv1', next.id);
       const p = R.addPayment(db, ACC, e.id, { amount: 1000000, method: 'Số dư' });
       const split = (row) => row.allocations.map((a) => `${a.branchId}/${a.termId}/${a.amount}`).join(',');
       eq(split(db.ledger.at(-1)), 'br1/tm0/800000,br2/tm1/200000');
-      const bm = { ...S, id: 'bm2', username: 'branch2-test', branchId: 'br2', password: 'demo-test' };
-      db.users.push(bm);
-      const view = branchView(db, bm);
-      R.voidPayment(view, bm, p.id, 'Đổi phương thức thanh toán');
-      const restored = mergeBranchView(db, view, bm);
+      const cashier = staffAt(db, 'accountant', 'br2');
+      const view = branchView(db, cashier);
+      R.voidPayment(view, cashier, p.id, 'Đổi phương thức thanh toán');
+      const restored = mergeBranchView(db, view, cashier);
       eq(split(restored.ledger.at(-1)), 'br1/tm0/800000,br2/tm1/200000');
       throws(() => R.voidPayment(restored, ACC, p.id, 'Thử lại'), /đã bị hủy/);
       R.refundBalance(restored, ACC, 'hv1', { amount: 1500000, method: 'Chuyển khoản' });
@@ -1827,8 +1975,8 @@ const Tests = (() => {
       eq(R.pnl(restored, { branchId: 'br2' }).refunded, 700000);
       eq(R.report(restored, { termId: p1.termId }).refunded, 800000);
       eq(R.report(restored, { termId: p2.termId }).refunded, 700000);
-      eq(R.report(branchView(restored, bm)).refunded, 700000);
-      eq(branchView(restored, bm).ledger.at(-1).allocations.every((a) => a.branchId === 'br2'), true);
+      eq(R.report(branchView(restored, cashier)).refunded, 700000);
+      eq(branchView(restored, cashier).ledger.at(-1).allocations.every((a) => a.branchId === 'br2'), true);
       eq(validateBackup(JSON.parse(JSON.stringify(restored))).ledger.length, restored.ledger.length);
       const old = structuredClone(restored);
       for (const row of old.ledger) {
@@ -1838,7 +1986,7 @@ const Tests = (() => {
       const before = JSON.stringify(old);
       eq(R.report(old, { termId: p1.termId }).refunded, 800000, 'Đọc lại đúng nguồn phiếu hoàn cũ');
       eq(R.pnl(old, { branchId: 'br2' }).refunded, 700000);
-      eq(R.report(branchView(old, bm)).refunded, 700000);
+      eq(R.report(branchView(old, cashier)).refunded, 700000);
       eq(JSON.stringify(old), before, 'Đối chiếu báo cáo giữ nguyên sổ gốc');
     })],
     ['INTAKE-TERM', 'Báo cáo nguồn khách và tỷ lệ ghi danh áp dụng đợt cùng bộ lọc ngày', () => withDate('2026-12-01', () => {
@@ -1898,9 +2046,9 @@ const Tests = (() => {
       };
       const e = open(a, 'hv1'), to = open(b, 'hv2');
       const [missed] = R.sessions(db, a.id), [first, second, third] = R.sessions(db, b.id);
-      R.markAttendance(db, S, missed.id, [{ enrollmentId: e.id, status: 'Vắng' }]);
+      R.markAttendance(db, teacherFor(db, missed.id), missed.id, [{ enrollmentId: e.id, status: 'Vắng' }]);
       const request = (s) => R.createRequest(db, ENR, 'makeup', { enrollmentId: e.id, missedSessionId: missed.id, targetSessionId: s.id }, 'Xin học bù');
-      const old = request(first); R.approve(db, S, old.id);
+      const old = request(first); approve(db, old.id);
       const oldCopy = structuredClone(db);
       withDate('2026-12-03', () => {
         eq(R.syncAuto(oldCopy).repaired, 1);
@@ -1908,10 +2056,10 @@ const Tests = (() => {
         eq(R.makeupMissed(db, e.id).length, 1, 'Có thể đặt lại trước khi bộ hẹn giờ đồng bộ');
         const next = request(second);
         eq(old.status, 'Đã hủy');
-        R.approve(db, S, next.id);
+        approve(db, next.id);
       });
       withDate(second.date, () => {
-        R.markAttendance(db, S, second.id, [{ enrollmentId: e.id, status: 'Có mặt' }, { enrollmentId: to.id, status: 'Có mặt' }]);
+        R.markAttendance(db, teacherFor(db, second.id), second.id, [{ enrollmentId: e.id, status: 'Có mặt' }, { enrollmentId: to.id, status: 'Có mặt' }]);
       });
       withDate(U.addDays(second.date, 1), () => {
         eq(R.makeupMissed(db, e.id).length, 0);
@@ -1936,9 +2084,9 @@ const Tests = (() => {
       const b = mkClass(db, { ...opts, s: { startDate: U.today(), weekdays: [3], roomId: 'br1r2', teacherId: 'gv3' } });
       fill(db, c, 1); fill(db, b, 1); R.confirmOpen(db, S, c.id); R.confirmOpen(db, S, b.id);
       const [missed] = R.sessions(db, c.id), [target] = R.sessions(db, b.id), learner = R.confirmed(db, c.id)[0];
-      R.markAttendance(db, S, missed.id, [{ enrollmentId: learner.id, status: 'Vắng' }]);
+      R.markAttendance(db, teacherFor(db, missed.id), missed.id, [{ enrollmentId: learner.id, status: 'Vắng' }]);
       const r = R.createRequest(db, ENR, 'makeup', { enrollmentId: learner.id, missedSessionId: missed.id, targetSessionId: target.id }, 'Bù');
-      R.approve(db, S, r.id);
+      approve(db, r.id);
       const nextDate = U.addDays(target.date, 1);
       R.rescheduleSession(db, S, target.id, { ...target, date: nextDate, start: '16:00', end: '17:30', reason: 'Dời lịch' });
       eq(r.result.includes(U.dmy(nextDate)), true);
@@ -1986,10 +2134,10 @@ const Tests = (() => {
       });
       R.confirmOpen(db, S, c.id);
       withDate('2026-12-15', () => {
-        R.sessions(db, c.id).slice(0, 3).forEach((s) => R.markAttendance(db, S, s.id, es.map((e) => ({ enrollmentId: e.id, status: 'Có mặt' }))));
+        R.sessions(db, c.id).slice(0, 3).forEach((s) => R.markAttendance(db, teacherFor(db, s.id), s.id, es.map((e) => ({ enrollmentId: e.id, status: 'Có mặt' }))));
         const [cancel, transfer] = es.map((e, i) => R.createRequest(db, ENR, i ? 'transfer' : 'cancel',
           { enrollmentId: e.id, ...(i ? { toClassId: b.id } : {}) }, 'Đổi kế hoạch'));
-        [cancel, transfer].forEach((r) => R.approve(db, S, r.id));
+        [cancel, transfer].forEach((r) => approve(db, r.id));
         const [oldCancel, oldTransfer] = es.map((e) => R.by(db, 'enrollments', e.id));
         eq(R.due(db, oldCancel), 900000);
         eq(R.due(db, oldTransfer), 900000);
@@ -2015,11 +2163,11 @@ const Tests = (() => {
       R.addPayment(db, ACC, e2.id, { amount: e2.fee, method: 'Tiền mặt' });
       R.confirmOpen(db, S, c.id);
       withDate('2026-12-10', () => {
-        R.sessions(db, c.id).slice(0, 2).forEach((s) => R.markAttendance(db, S, s.id, [{ enrollmentId: e.id, status: 'Có mặt' }, { enrollmentId: e2.id, status: 'Có mặt' }]));
-        R.voidPayment(db, S, p1.id, 'Chuyển khoản không thành công');
+        R.sessions(db, c.id).slice(0, 2).forEach((s) => R.markAttendance(db, teacherFor(db, s.id), s.id, [{ enrollmentId: e.id, status: 'Có mặt' }, { enrollmentId: e2.id, status: 'Có mặt' }]));
+        R.voidPayment(db, ACC, p1.id, 'Chuyển khoản không thành công');
         const studied = R.studied(db, e);
         const rvReq = R.createRequest(db, ENR, 'reserve', { enrollmentId: e.id }, 'Tạm nghỉ');
-        R.approve(db, S, rvReq.id, 'Duyệt');
+        approve(db, rvReq.id, 'Duyệt');
         eq(e.status, 'Bảo lưu'); eq(e.settledFee, studied); eq(R.canCollect(e), true); eq(R.due(db, e), studied);
         eq(db.reservations[0].credit, 0);
         const pAfter = R.addPayment(db, ACC, e.id, { amount: studied, method: 'Tiền mặt' });
@@ -2037,10 +2185,10 @@ const Tests = (() => {
       const missed = R.sessions(db, c.id)[2];
       missed.date = '2026-12-10';
       withDate('2026-12-10', () => {
-        R.markAttendance(db, S, missed.id, [{ enrollmentId: e2.id, status: 'Vắng' }]);
+        R.markAttendance(db, teacherFor(db, missed.id), missed.id, [{ enrollmentId: e2.id, status: 'Vắng' }]);
         const target = R.sessions(db, b.id).find((s) => s.date >= '2026-12-10');
         const mk = R.createRequest(db, ENR, 'makeup', { enrollmentId: e2.id, missedSessionId: missed.id, targetSessionId: target.id }, 'Bù');
-        R.approve(db, S, mk.id, 'OK');
+        approve(db, mk.id, 'OK');
         withDate(U.addDays(target.date, 1), () => {
           eq(R.seatsNeeded(db, target, 1), 1, 'Không tính chỗ học bù đã quá ngày');
           const stNew = R.saveMaster(db, ENR, 'students', null, { code: '', name: 'HV Mới Vào B', dob: '2005-01-01', phone: '0911777888', email: '', level: 'A1', status: 'Hoạt động' });
@@ -2066,8 +2214,8 @@ const Tests = (() => {
       R.voidPayment(db, ACC, p1.id, 'Thu nhầm');
       throws(() => R.createRequest(db, ENR, 'reserve', { enrollmentId: e1.id }, 'Tạm nghỉ'), /chưa đóng học phí/);
       // Hủy e1 và bảo lưu e2 -> lớp Đang học còn 0 HV và 0 buổi đã dạy -> hủy lớp giải phóng lịch thành công
-      R.approve(db, S, R.createRequest(db, ENR, 'cancel', { enrollmentId: e1.id }, 'Hủy').id);
-      R.approve(db, S, R.createRequest(db, ENR, 'reserve', { enrollmentId: e2.id }, 'Bảo lưu').id);
+      approve(db, R.createRequest(db, ENR, 'cancel', { enrollmentId: e1.id }, 'Hủy').id);
+      approve(db, R.createRequest(db, ENR, 'reserve', { enrollmentId: e2.id }, 'Bảo lưu').id);
       R.cancelClass(db, S, c.id);
       eq(R.by(db, 'classes', c.id).status, 'Đã hủy'); eq(R.sessions(db, c.id).length, 0, 'Đã giải phóng toàn bộ lịch phòng & GV');
       // Khóa học mặc định thang 100 đã có điểm 8, 9 -> không cho đổi thang điểm xuống 9/10
@@ -2075,9 +2223,9 @@ const Tests = (() => {
       const e3 = R.enroll(db, ENR, 'hv3', c2.id);
       R.addPayment(db, ACC, e3.id, { amount: e3.fee, method: 'Tiền mặt' });
       R.confirmOpen(db, S, c2.id);
-      R.saveExamScores(db, S, e3.id, { entry: '8', final: '9' });
+      R.saveExamScores(db, { ...TCH, teacherId: c2.teacherId }, e3.id, { entry: '8', final: '9' });
       const co = R.by(db, 'courses', c2.courseId);
-      throws(() => R.saveMaster(db, S, 'courses', co.id, { ...co, examMax: 9 }), /không thể đổi thang điểm/);
+      throws(() => R.saveMaster(db, OWNER, 'courses', co.id, { ...co, examMax: 9 }), /không thể đổi thang điểm/);
     })],
     ['AUDIT-FIX-3', 'Đổi GV hàng loạt cho lớp đang học, chặn GV nghỉ khi còn buổi quá hạn chưa ĐD, chặn trùng HV & giờ đã qua, xóa cơ sở bỏ qua chi đã hủy & vnWords nghìn tỷ', () => withDate('2026-12-10', () => {
       const db = fresh(), c = mkClass(db, { term: db.terms[0], maxStudents: 1, s: { startDate: '2026-12-01', weekdays: [2, 4] } });
@@ -2088,9 +2236,9 @@ const Tests = (() => {
       const ss = R.sessions(db, c.id);
       // Còn buổi quá ngày chưa điểm danh -> chặn GV chuyển sang Nghỉ
       const gv1 = R.by(db, 'teachers', 'gv1');
-      throws(() => R.saveMaster(db, S, 'teachers', 'gv1', { ...gv1, status: 'Nghỉ' }), /chưa hoàn tất/);
+      throws(() => R.saveMaster(db, OWNER, 'teachers', 'gv1', { ...gv1, status: 'Nghỉ' }), /chưa hoàn tất/);
       // Điểm danh buổi 1 -> không cho đổi buổi 2 lên trước buổi 1 đã tổ chức; không cho đổi về giờ đã qua cùng ngày
-      R.markAttendance(db, S, ss[0].id, [{ enrollmentId: e.id, status: 'Có mặt' }]);
+      R.markAttendance(db, teacherFor(db, ss[0].id), ss[0].id, [{ enrollmentId: e.id, status: 'Có mặt' }]);
       const todaySess = ss.find((x) => !x.held && x.date >= '2026-12-10');
       throws(() => R.rescheduleSession(db, S, todaySess.id, { ...todaySess, date: '2026-12-10', start: '08:00', end: '09:00', reason: 'Sớm' }), /đã qua/);
       // Đổi GV hàng loạt cho tất cả buổi chưa học sang gv2 -> cập nhật cả c.teacherId & cho phép gv1 nghỉ
@@ -2098,7 +2246,7 @@ const Tests = (() => {
       eq(R.by(db, 'classes', c.id).teacherId, 'gv2', 'Cập nhật giáo viên chính của lớp');
       eq(R.sessions(db, c.id).filter((x) => !x.held).every((x) => x.teacherId === 'gv2'), true);
       eq(R.sessions(db, c.id)[0].teacherId, 'gv1', 'Giữ nguyên GV cũ ở buổi đã dạy');
-      R.saveMaster(db, S, 'teachers', 'gv1', { ...gv1, status: 'Nghỉ' });
+      R.saveMaster(db, OWNER, 'teachers', 'gv1', { ...gv1, status: 'Nghỉ' });
       eq(R.by(db, 'teachers', 'gv1').status, 'Nghỉ');
       // Chặn đặt lịch hẹn vào giờ đã qua trong cùng ngày (12:00)
       R.saveLead(db, ENR, null, { name: 'Khách Hẹn', phone: '0912345678', source: 'FB', branchId: 'br1' });
@@ -2106,25 +2254,25 @@ const Tests = (() => {
       throws(() => R.saveLeadAppointment(db, ENR, lid, null, { type: 'Tư vấn', date: '2026-12-10', start: '09:00', end: '09:30', ownerId: ENR.id }), /khung giờ đã qua/);
       // Chặn tạo trùng học viên (cùng tên + SĐT), nhưng cho phép anh/chị em khác tên cùng SĐT
       const st1 = db.students[0];
-      throws(() => R.saveMaster(db, S, 'students', null, { name: st1.name, dob: '2005-01-01', phone: st1.phone, email: '', level: 'A1', status: 'Hoạt động' }), /đã tồn tại/);
-      R.saveMaster(db, S, 'students', null, { name: 'Em Trai Cùng Nhà', dob: '2008-01-01', phone: st1.phone, email: '', level: 'A1', status: 'Hoạt động' });
+      throws(() => R.saveMaster(db, ENR, 'students', null, { name: st1.name, dob: '2005-01-01', phone: st1.phone, email: '', level: 'A1', status: 'Hoạt động' }), /đã tồn tại/);
+      R.saveMaster(db, ENR, 'students', null, { name: 'Em Trai Cùng Nhà', dob: '2008-01-01', phone: st1.phone, email: '', level: 'A1', status: 'Hoạt động' });
       // Xóa chi nhánh: báo rõ đang vướng mục nào, và bỏ qua khoản chi đã hủy
-      R.saveMaster(db, S, 'branches', null, { code: 'DD', name: 'ABC Đống Đa', address: 'HN', phone: '02433330005' });
+      R.saveMaster(db, OWNER, 'branches', null, { code: 'DD', name: 'ABC Đống Đa', address: 'HN', phone: '02433330005' });
       const dd = db.branches.find((b) => b.code === 'DD');
       R.addExpense(db, ACC, { date: '2026-12-10', category: 'Khác', amount: 100000, branchId: dd.id, note: 'nhầm' });
-      throws(() => R.deleteMaster(db, S, 'branches', dd.id), /Khoản chi/);
+      throws(() => R.deleteMaster(db, OWNER, 'branches', dd.id), /Khoản chi/);
       R.deleteExpense(db, ACC, db.expenses.at(-1).id, 'Ghi nhầm cơ sở');
-      R.deleteMaster(db, S, 'branches', dd.id);
+      R.deleteMaster(db, OWNER, 'branches', dd.id);
       eq(db.branches.some((b) => b.code === 'DD'), false, 'Xóa được cơ sở khi khoản chi liên quan đã hủy');
       // Đọc tiền từ 1 nghìn tỷ trở lên
       eq(vnWords(1000000000000), 'Một nghìn tỷ đồng');
       eq(vnWords(2500000000000), 'Hai nghìn năm trăm tỷ đồng');
       // Chặn trùng tên chi nhánh, chặn xóa học viên còn số dư (kể cả không có ledger), chặn tạo TK cho GV đã nghỉ
-      throws(() => R.saveMaster(db, S, 'branches', null, { code: 'CG2', name: 'ABC Cầu Giấy', address: 'HN', phone: '02433339999' }), /đã tồn tại/);
+      throws(() => R.saveMaster(db, OWNER, 'branches', null, { code: 'CG2', name: 'ABC Cầu Giấy', address: 'HN', phone: '02433339999' }), /đã tồn tại/);
       const stBal = db.students.find((x) => x.id === 'hv19');
       stBal.balance = 500000;
-      throws(() => R.deleteMaster(db, S, 'students', stBal.id), /số dư học phí/);
-      throws(() => R.saveUser(db, S, null, { name: 'GV1 mới', username: 'gv1new', password: 'password123', role: 'teacher', teacherId: 'gv1' }), /giáo viên đang dạy/);
+      throws(() => R.deleteMaster(db, ENR, 'students', stBal.id), /số dư học phí/);
+      throws(() => R.saveUser(db, OWNER, null, { name: 'GV1 mới', username: 'gv1new', password: 'password123', role: 'teacher', teacherId: 'gv1' }), /giáo viên đang dạy/);
     }, '12:00')],
     ['AUDIT-FIX-4', 'Chặn trùng HV liên cơ sở khi sửa/thừa dấu cách, chặn đổi GV rỗng, giờ học bù/đổi buổi đã bắt đầu, validateBackup khoản chi & +84 khi nhập Excel', () => withDate('2026-12-10', () => {
       const db = fresh();
@@ -2144,23 +2292,22 @@ const Tests = (() => {
       fill(db, c2, 10, true, 10);
       R.confirmOpen(db, S, c2.id);
       const s0 = R.sessions(db, c.id)[0];
-      R.markAttendance(db, S, s0.id, [{ enrollmentId: e.id, status: 'Vắng' }]);
+      R.markAttendance(db, teacherFor(db, s0.id), s0.id, [{ enrollmentId: e.id, status: 'Vắng' }]);
       const targetTodayPast = R.sessions(db, c2.id)[0];
       throws(() => R.V.makeup(db, { enrollmentId: e.id, missedSessionId: s0.id, targetSessionId: targetTodayPast.id }), /tương lai/);
-      // 4. Chặn QL cơ sở tạo/sửa trùng học viên liên cơ sở (kể cả gõ thừa dấu cách)
-      R.saveMaster(db, S, 'students', null, { name: 'Trần Văn Trùng', dob: '2001-02-03', phone: '0911222333', level: 'A1', status: 'Hoạt động', branchId: 'br2' });
-      const bm1 = { ...S, id: 'bm1_test', username: 'bm1_test', branchId: 'br1', password: 'password1' };
-      db.users.push(bm1);
-      const vSpace = branchView(db, bm1);
-      R.saveMaster(vSpace, bm1, 'students', null, { name: 'Trần  Văn Trùng', dob: '2001-02-03', phone: '0911222333', level: 'A1', status: 'Hoạt động' });
-      throws(() => mergeBranchView(db, vSpace, bm1), /cơ sở khác/);
-      const vCreate = branchView(db, bm1);
-      R.saveMaster(vCreate, bm1, 'students', null, { name: 'Tạm Thời', dob: '2001-02-03', phone: '0911222444', level: 'A1', status: 'Hoạt động' });
-      const dbWithTmp = mergeBranchView(db, vCreate, bm1);
+      // 4. Chặn ghi danh tạo/sửa trùng học viên liên cơ sở (kể cả gõ thừa dấu cách)
+      R.saveMaster(db, ENR, 'students', null, { name: 'Trần Văn Trùng', dob: '2001-02-03', phone: '0911222333', level: 'A1', status: 'Hoạt động', branchId: 'br2' });
+      const enroll = staffAt(db, 'enroll', 'br1');
+      const vSpace = branchView(db, enroll);
+      R.saveMaster(vSpace, enroll, 'students', null, { name: 'Trần  Văn Trùng', dob: '2001-02-03', phone: '0911222333', level: 'A1', status: 'Hoạt động' });
+      throws(() => mergeBranchView(db, vSpace, enroll), /cơ sở khác/);
+      const vCreate = branchView(db, enroll);
+      R.saveMaster(vCreate, enroll, 'students', null, { name: 'Tạm Thời', dob: '2001-02-03', phone: '0911222444', level: 'A1', status: 'Hoạt động' });
+      const dbWithTmp = mergeBranchView(db, vCreate, enroll);
       const tmpId = dbWithTmp.students.at(-1).id;
-      const vEdit = branchView(dbWithTmp, bm1);
-      R.saveMaster(vEdit, bm1, 'students', tmpId, { name: 'Trần Văn Trùng', dob: '2001-02-03', phone: '0911222333', level: 'A1', status: 'Hoạt động' });
-      throws(() => mergeBranchView(dbWithTmp, vEdit, bm1), /cơ sở khác/);
+      const vEdit = branchView(dbWithTmp, enroll);
+      R.saveMaster(vEdit, enroll, 'students', tmpId, { name: 'Trần Văn Trùng', dob: '2001-02-03', phone: '0911222333', level: 'A1', status: 'Hoạt động' });
+      throws(() => mergeBranchView(dbWithTmp, vEdit, enroll), /cơ sở khác/);
       // 5. Cảnh báo trùng SĐT khi nhập Excel dùng đầu +84
       const plan = R.studentImportPlan(db, [['Họ tên', 'Ngày sinh', 'Điện thoại'], ['Em Học Viên', '2006-01-01', '+84' + db.students[0].phone.slice(1)]]);
       eq(plan[0].state, 'warn', 'Nhận diện trùng SĐT dạng +84 khi nhập Excel');
@@ -2176,12 +2323,12 @@ const Tests = (() => {
       const db = Seed.build(), cls = db.classes.find((c) => c.status === 'Đang học');
       const debt = R.receivables(db).find((row) => row.cls.id === cls.id && row.e.status === 'Đã xác nhận');
       eq(R.receivables(db).reduce((sum, row) => sum + row.due, 0), R.report(db).byBranch.reduce((sum, row) => sum + row.receivable, 0));
-      eq(R.todo(db, S).find((item) => item.key === 'debt').count, R.receivables(db).filter((row) => !row.recruiting).length);
-      const order = R.createRequest(db, S, 'cancel', { enrollmentId: debt.e.id }, 'Xin hủy');
+      eq(R.todo(db, ACC).find((item) => item.key === 'debt').count, R.receivables(db).filter((row) => !row.recruiting).length);
+      const order = R.createRequest(db, ENR, 'cancel', { enrollmentId: debt.e.id }, 'Xin hủy');
       eq(listRequests(db, { query: order.id })[0].request.id, order.id);
-      throws(() => R.markReminded(db, S, 'debt:' + debt.e.id, 'Zalo'), /chờ duyệt hủy/);
-      R.reject(db, S, order.id, 'Tiếp tục học');
-      eq(R.markReminded(db, S, 'debt:' + debt.e.id, 'Zalo'), 'Đã đánh dấu đã nhắc');
+      throws(() => R.markReminded(db, ACC, 'debt:' + debt.e.id, 'Zalo'), /chờ duyệt hủy/);
+      reject(db, order.id, 'Tiếp tục học');
+      eq(R.markReminded(db, ACC, 'debt:' + debt.e.id, 'Zalo'), 'Đã đánh dấu đã nhắc');
       eq(matchesStudent(db.students[0], db.students[0].parentPhone), true);
     }],
     ['OPS-PLACEMENT-ARCHIVE', 'Nguyện vọng cũ giữ trong sao lưu, không cấp quyền xem hồ sơ hoặc chặn xóa danh mục', () => {
@@ -2190,10 +2337,10 @@ const Tests = (() => {
       db.students.push(student);
       db.placements = [{ id: 'xp-old', studentId: student.id, branchId: 'br2', courseId: db.courses[0].id,
         termId: db.terms[0].id, ownerId: u.id, days: [], createdAt: U.today() }];
-      const scoped = { ...u, branchId: 'br2' };
+      const scoped = { ...S, branchId: 'br2' };
       eq(branchView(db, scoped).students.some((s) => s.id === student.id), false);
       eq(R.usedBy(db, 'students', student.id).length, 0);
-      R.deleteMaster(db, u, 'students', student.id);
+      R.deleteMaster(db, ENR, 'students', student.id);
       eq(validateBackup(db).placements[0].studentId, student.id);
     }],
     ['OPS-BACKUP-VALIDATION', 'Từ chối ngày không có thật, giờ lỗi và trạng thái lớp hoặc đăng ký không hợp lệ', () => {
@@ -2214,22 +2361,22 @@ const Tests = (() => {
     }],
     ['OPS-AUDIT-PRIVACY', 'Nhật ký cơ sở ẩn số dư và phân bổ, thu phí không thuộc nhóm ghi danh', () => {
       const db = Seed.build(), e = db.enrollments.find((row) => row.status === 'Chờ đóng phí');
-      const manager = db.users[0], before = structuredClone(db);
-      const p = R.addPayment(db, manager, e.id, { amount: Math.ceil(e.fee * CFG.minPaidPct), method: 'Chuyển khoản' });
+      const before = structuredClone(db);
+      const p = R.addPayment(db, ACC, e.id, { amount: Math.ceil(e.fee * CFG.minPaidPct), method: 'Chuyển khoản' });
       eq(e.status, 'Đã xác nhận');
-      const entry = normalizeAudit(recordAudit(db, before, manager, 'Thu phí ' + p.no));
+      const entry = normalizeAudit(recordAudit(db, before, ACC, 'Thu phí ' + p.no));
       eq(entry.types.includes('payment'), true);
       eq(entry.types.includes('enroll'), false);
       const old = normalizeAudit({ ...entry, categoryVersion: undefined, types: ['enroll', 'payment'] });
       eq(old.types.includes('enroll'), false);
       const details = [{ col:'students', fields:{ balance:['500000', '3200000'], status:['Hoạt động', 'Ngừng'] } },
         { col:'ledger', fields:{ balanceAfter:[null,'3200000'], allocations:[null,'[]'], amount:[null,'2700000'] } }];
-      const visible = restrictAuditDetails(details, { ...manager, branchId:'br1' });
+      const visible = restrictAuditDetails(details, S);
       eq(visible[0].fields.balance, undefined);
       eq(visible[1].fields.balanceAfter, undefined);
       eq(visible[1].fields.allocations, undefined);
       eq(visible[1].fields.amount[1], '2700000');
-      eq(restrictAuditDetails(details, manager), details);
+      eq(restrictAuditDetails(details, OWNER), details);
     }],
     ['AUDIT-FIX-5', 'Chặn tài khoản GV đã nghỉ đăng nhập/sửa điểm, sửa link Todo vắng cho GV và bảo lưu sắp hết hạn', () => withDate('2026-12-15', () => {
       const db = Seed.build();
@@ -2253,13 +2400,80 @@ const Tests = (() => {
       eq(R.isActiveAccount(db, tchUser), true);
       R.reassignTeacher(db, S, c1.id, { teacherId: 'gv5', reason: 'GV1 nghỉ' });
       const gv1 = R.by(db, 'teachers', 'gv1');
-      R.saveMaster(db, S, 'teachers', 'gv1', { ...gv1, status: 'Nghỉ' });
+      R.saveMaster(db, OWNER, 'teachers', 'gv1', { ...gv1, status: 'Nghỉ' });
       eq(R.isActiveAccount(db, tchUser), false, 'Tài khoản GV đã nghỉ bị khóa');
       eq(R.scoreClasses(db, tchUser).length, 0, 'GV đã nghỉ không còn quyền xem bảng điểm');
       throws(() => R.saveRemark(db, tchUser, e0.id, 'test'), /ngừng hoạt động/);
       throws(() => R.saveExamScores(db, tchUser, e0.id, { final: 80 }), /ngừng hoạt động/);
       throws(() => R.markAttendance(db, tchUser, held[0].id, [{ enrollmentId: e0.id, status: 'Có mặt' }]), /ngừng hoạt động/);
     })],
+    ['QR-SEPAY', 'R.addBankTransfer xử lý chuyển khoản QR đúng, thiếu, thừa vào số dư, quá hạn giữ chỗ và chống trùng bankTxnId', () => {
+      const db = Seed.build();
+      const e0 = db.enrollments.find((e) => e.status === 'Chờ đóng phí' && R.due(db, e) > 0);
+      const eid = e0.id, sid = e0.studentId;
+      const due0 = R.due(db, e0);
+      const bal0 = R.by(db, 'students', sid).balance || 0;
+      // 1) Chuyển thiếu (< 50%): ghi nhận đúng phần thực nhận, giữ Chờ đóng phí
+      const partial = Math.round(due0 * 0.25);
+      const r1 = R.addBankTransfer(db, ACC, eid, { amount: partial, orderCode: 'ABC111111', bankTxnId: 'TXN_001', referenceCode: 'FT001' });
+      eq(r1.applied, partial, 'Ghi nhận đúng số tiền chuyển thiếu');
+      eq(r1.excess, 0);
+      eq(R.by(db, 'enrollments', eid).status, 'Chờ đóng phí', 'Chưa đạt 50% vẫn Chờ đóng phí');
+      // 2) Chống ghi trùng bankTxnId
+      throws(() => R.addBankTransfer(db, ACC, eid, { amount: partial, orderCode: 'ABC111111', bankTxnId: 'TXN_001' }), /đã được ghi nhận/);
+      // 3) Chuyển thừa (+200.000đ so với công nợ còn lại): chốt đủ học phí, xác nhận chỗ và cộng phần dư vào Số dư
+      const rem = R.due(db, R.by(db, 'enrollments', eid));
+      const r2 = R.addBankTransfer(db, ACC, eid, { amount: rem + 200000, orderCode: 'ABC222222', bankTxnId: 'TXN_002', referenceCode: 'FT002' });
+      eq(r2.applied, rem, 'Áp dụng tối đa bằng công nợ còn lại');
+      eq(r2.excess, 200000, 'Phần dư 200.000đ');
+      eq(R.by(db, 'enrollments', eid).status, 'Đã xác nhận', 'Đóng đủ chuyển sang Đã xác nhận');
+      eq(R.due(db, R.by(db, 'enrollments', eid)), 0, 'Hết công nợ');
+      eq(R.by(db, 'students', sid).balance, bal0 + 200000, 'Phần dư cộng đúng vào số dư học viên');
+      // 4) Chuyển khoản khi đăng ký đã hết công nợ -> không làm mất tiền khách, cộng toàn bộ vào Số dư và chống trùng bankTxnId
+      const r3 = R.addBankTransfer(db, ACC, eid, { amount: 50000, orderCode: 'ABC333333', bankTxnId: 'TXN_003' });
+      eq(r3.toBalanceOnly, true);
+      eq(R.by(db, 'students', sid).balance, bal0 + 250000, 'Cộng an toàn vào số dư khi hết công nợ');
+      throws(() => R.addBankTransfer(db, ACC, eid, { amount: 50000, orderCode: 'ABC333333', bankTxnId: 'TXN_003' }), /đã được ghi nhận/);
+    }],
+    ['BRANCH-ENROLL', 'Ghi danh từng cơ sở (ghidanhcoso1..4) cô lập hoàn toàn học viên, lớp, khách tư vấn và không lẫn nhau', () => {
+      const db = Seed.build();
+      eq(R.prepareDefaultBranchEnroll(db), true, 'Tạo đủ 4 tài khoản ghi danh cơ sở và gỡ ghidanh toàn hệ thống');
+      eq(R.prepareDefaultBranchEnroll(db), false, 'Không tạo lặp ở lần gọi sau');
+      eq(db.users.some((u) => u.username === 'ghidanh'), false, 'Đã xóa tài khoản ghidanh toàn hệ thống');
+      const e1 = db.users.find((u) => u.username === 'ghidanhcoso1');
+      const e2 = db.users.find((u) => u.username === 'ghidanhcoso2');
+      const e3 = db.users.find((u) => u.username === 'ghidanhcoso3');
+      const e4 = db.users.find((u) => u.username === 'ghidanhcoso4');
+      eq(Boolean(e1 && e2 && e3 && e4), true, 'Đủ 4 tài khoản ghidanhcoso1..4');
+      eq(e1.branchId, 'br1'); eq(e2.branchId, 'br2'); eq(e3.branchId, 'br3'); eq(e4.branchId, 'br4');
+      eq(db.leads.find((l) => l.branchId === 'br1')?.ownerId, e1.id, 'Lead Cầu Giấy tự chuyển về ghidanhcoso1');
+      eq(db.leads.find((l) => l.branchId === 'br2')?.ownerId, e2.id, 'Lead Hà Đông tự chuyển về ghidanhcoso2');
+
+      // 1) Cô lập view: cơ sở 1 chỉ thấy lớp & khách tư vấn của br1; cơ sở 2 chỉ thấy của br2
+      const v1 = branchView(db, e1), v2 = branchView(db, e2);
+      eq(v1.classes.length > 0 && v1.classes.every((c) => c.branchId === 'br1'), true, 'Ghi danh CS1 chỉ thấy lớp Cầu Giấy');
+      eq(v2.classes.length > 0 && v2.classes.every((c) => c.branchId === 'br2'), true, 'Ghi danh CS2 chỉ thấy lớp Hà Đông');
+      eq(v1.students.some((s) => !s.sharedAcrossBranches), true, 'Cầu Giấy có học viên riêng không lẫn cơ sở khác');
+      eq(v2.students.some((s) => !s.sharedAcrossBranches), true, 'Hà Đông có học viên riêng không lẫn cơ sở khác');
+      eq(v1.leads.every((l) => l.branchId === 'br1'), true, 'Ghi danh CS1 chỉ thấy khách tư vấn Cầu Giấy');
+      eq(v2.leads.every((l) => l.branchId === 'br2'), true, 'Ghi danh CS2 chỉ thấy khách tư vấn Hà Đông');
+      eq(R.leadStaff(v1, 'br1').some((u) => u.id === e2.id), false, 'Dropdown nhân viên CS1 không lẫn ghi danh CS2');
+
+      // 2) Ghi danh CS1 tạo học viên mới + khách tư vấn mới -> tự gắn br1 và CS2 không nhìn thấy
+      R.saveMaster(v1, e1, 'students', null, { name: 'Học viên riêng CS1', dob: '2003-05-10', phone: '0988777661', level: 'A1', status: 'Hoạt động' });
+      R.saveLead(v1, e1, null, { name: 'Khách riêng CS1', phone: '0988777662', source: 'Tại quầy', branchId: 'br1', ownerId: e1.id });
+      const dbAfter = mergeBranchView(db, v1, e1);
+      const stNew = dbAfter.students.find((s) => s.phone === '0988777661');
+      eq(stNew.branchId, 'br1', 'Học viên mới tự động gắn cơ sở br1');
+      const v2After = branchView(dbAfter, e2);
+      eq(v2After.students.some((s) => s.id === stNew.id), false, 'Ghi danh CS2 không thấy học viên của CS1');
+      eq(v2After.leads.some((l) => l.phone === '0988777662'), false, 'Ghi danh CS2 không thấy khách tư vấn của CS1');
+
+      // 3) Chặn ghi danh CS1 tạo/đẩy khách tư vấn hoặc tạo yêu cầu học vụ chéo cơ sở
+      throws(() => R.saveLead(branchView(dbAfter, e1), e1, null, { name: 'Lẫn CS', phone: '0988777663', source: 'Facebook', branchId: 'br2' }), /cơ sở|chi nhánh/i);
+      const enBr1 = dbAfter.enrollments.find((e) => dbAfter.classes.find((c) => c.id === e.classId)?.branchId === 'br1');
+      throws(() => R.createRequest(dbAfter, e2, 'cancel', { enrollmentId: enBr1.id }, 'chéo cơ sở'), /ngoài phạm vi cơ sở/);
+    }],
   ];
 
   function run() {

@@ -62,6 +62,16 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
-  server: { port: mode === 'web' ? 5180 : 5173, strictPort: true, open: true },
-  preview: { port: mode === 'web' ? 5180 : 5173, strictPort: true, open: true },
+  server: {
+    port: mode === 'web' ? 5180 : 5173,
+    strictPort: true,
+    open: true,
+    proxy: { '/api': { target: 'http://127.0.0.1:3001', changeOrigin: true } },
+  },
+  preview: {
+    port: mode === 'web' ? 5180 : 5173,
+    strictPort: true,
+    open: true,
+    proxy: { '/api': { target: 'http://127.0.0.1:3001', changeOrigin: true } },
+  },
 }));

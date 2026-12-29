@@ -75,7 +75,7 @@ flowchart TD
     D1 -->|"Không"| E1["Báo lỗi quy tắc nghiệp vụ & không tạo đơn"]
     E1 --> END(["Kết thúc"])
     D1 -->|"Hợp lệ"| S2["Lưu đơn trạng thái Chờ duyệt (nếu Học bù: giữ chỗ ngay)"]
-    S2 --> A2["Quản lý đào tạo: Xem xét đơn"]
+    S2 --> A2["Quản lý cơ sở: Xem xét đơn nội bộ"]
     A2 --> D2{"Quyết định của Quản lý?"}
     D2 -->|"Từ chối"| S_REJ["Nhập lý do từ chối -> Cập nhật Từ chối (nhả chỗ học bù nếu có)"]
     S_REJ --> END

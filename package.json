@@ -5,12 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:all": "node server/dev-all.mjs",
+    "server": "node server/index.js",
+    "tunnel": "server\\bin\\cloudflared.exe tunnel --protocol http2 --url http://127.0.0.1:3001",
     "build": "vite build",
     "preview": "vite preview",
     "dev:web": "vite --mode web",
     "build:web": "vite build --mode web",
     "preview:web": "vite preview --mode web",
-    "test": "node run-tests.js"
+    "test": "node run-tests.js",
+    "test:qr": "node server/test-qr.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^5.3.0",
